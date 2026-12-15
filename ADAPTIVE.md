@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Local preview 2.1.0-adaptive.2 · 15 December 2026 · Windows x64
+Preview 2.1.0-adaptive.3 · 15 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -12,7 +12,7 @@ This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/ta
 4. Start TailRemote.exe. It can configure Tailscale Serve for this PC on port 7443. Open the HTTPS address it displays in a browser on the listed viewer. Leave Remote Unlock off. Do not expose the port publicly. For a 403, check which viewer address is in use, then fully quit and restart the host after editing the list. To revoke access, quit the host first and remove that viewer's addresses.
 5. Open **Stream** in the viewer. Enable the stats overlay to check actual resolution, codec, frame rate, jitter, RTT, data rate and packet loss. Advanced diagnostics include encoder, decoder and Direct or DERP path. Leave codec selection on Automatic first. A wired host and direct Tailscale path are preferable for high frame rates.
 
-The allowlist is an extra device restriction. An approved peer can control the desktop without another password or click. **LAN / VPN mode is separate** and uses a bearer token outside this allowlist. It starts off each time. Use it only on an isolated trusted network or encrypted VPN. Never share its token or QR code. This fork skips automatic Windows firewall allowances, launch at login and upstream update checks. Windows may still show its own firewall prompt. Keep any necessary inbound rules scoped to the program and trusted peers. Install future security fixes manually.
+The allowlist is an extra device restriction. An approved peer can control the desktop without another password or click. **LAN / VPN mode is separate** and uses a bearer token outside this allowlist. It starts off each time. Use it only on an isolated trusted network or encrypted VPN. Never share its token or QR code. This fork skips automatic Windows firewall allowances, launch at login and upstream update checks. Windows may still show its own firewall prompt. Keep any necessary inbound rules scoped to the program and trusted peers. Check for security updates manually as described below.
 
 Use Quit from the tray to stop access. Closing the panel can leave the host running. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
 
@@ -36,9 +36,28 @@ Limits are requests. The display, browser, codec, GPU and congestion control det
 
 Smart Quality starts at up to 3 Mbps. Two consecutive healthy samples of active video unlock its 35 Mbps ceiling. The Stream panel shows the current limits below your saved choices. The sender still decides how much of that bandwidth to use.
 
-With adaptation on, two consecutive samples of loss, jitter, rising delay or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or substantial extra delay lower those limits to 2 Mbps and 30 FPS. Only eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Desktop Clarity keeps the pixel count. These limits never increase a lower user setting. Each eight consecutive healthy samples of active video restore one step. The viewer samples about once per second and ignores sparse traffic.
+With adaptation on, two consecutive samples of high loss, high jitter, extra delay accompanied by loss or jitter, or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or substantial extra delay accompanied by loss or jitter lower those limits to 2 Mbps and 30 FPS. Only eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Desktop Clarity keeps the pixel count. These limits never increase a lower user setting. Eight consecutive healthy samples of active video restore one step. A lossless connection with low jitter and at most 25 ms round-trip time can recover a step in four samples. Five quiet samples at a steady higher round-trip time let the viewer learn a new baseline after a network change. The viewer samples about once per second and ignores sparse traffic.
 
 The browser buffer hint tracks jitter and loss independently. Browsers can ignore that hint. LAN Extreme, Maxxing and Data Saver keep fixed viewer limits. Host congestion control still applies.
+
+## Updates
+
+In PowerShell, from the extracted portable folder, run `.\Update-Adaptive.ps1` to check for a newer [Adaptive release](https://github.com/yarik1390/tailremote/releases). The checker contacts GitHub only when you run it. It includes Adaptive previews. It ignores drafts and unrelated tags. If you have an earlier preview without the script, download a newer portable ZIP manually and copy your private trusted-peers.txt into the new folder.
+
+Use `.\Update-Adaptive.ps1 -Stage` to download a newer build into a separate folder next to this one. It verifies the SHA-256 digest from GitHub, checks the package layout and version, and copies your local trusted-peers.txt. The check relies on the security of the GitHub account. The executable is unsigned. Review the release notes and viewer list before switching. Quit the old host from the tray, then launch the new copy. Keep the old folder for rollback. Neither command starts a host, stops a service or overwrites the current build.
+
+### Bringing upstream changes into the fork
+
+Keep `main` aligned with LewisOrton and publish changes on `adaptive-viewer`. After a fresh clone, run `git remote add upstream https://github.com/LewisOrton/tailremote.git` once. With a clean checkout, review the incoming commits and merge locally.
+
+```powershell
+git fetch --no-tags upstream main
+git switch adaptive-viewer
+git log --oneline HEAD..upstream/main
+git merge --no-ff upstream/main
+```
+
+Resolve conflicts or use `git merge --abort`. Review the Windows viewer restrictions and update sources, then run the checks below before `git push origin adaptive-viewer`. GitHub's Sync fork action alone does not run these checks.
 
 ## Scope and verification
 
@@ -51,12 +70,13 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.2 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.1.0-adaptive.3 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/quality.test.mjs
 python tests/web_smoke.py
 python tests/quality_browser.py
+.\tests\update_adaptive.ps1
 ```
 
-The last test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. Package TailRemote.exe, tailremote.com, Web, an empty trusted-peers.txt, this guide, LICENSE, THIRD_PARTY_LICENSES.md and matching source. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The browser test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.3`. For future releases increment the last number in both the build and packaging commands. Publish the generated ZIP and checksum on the tested commit with a matching tag such as `adaptive-2.1.0.3`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

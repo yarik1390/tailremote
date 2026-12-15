@@ -110,10 +110,46 @@ test('sparse traffic and long gaps break congestion streaks', () => {
   assert.equal(next({lossPct:10}).level, 0);
   assert.equal(next({lossPct:10}, 10000).level, 0);
 });
+test('a flat RTT jump with occasional stalls keeps the motion limit', () => {
+  const next = path();
+  next({rtt:5}); next({rtt:5});
+  for (let i=0; i<24; i++) {
+    const status = next({rtt:140 + i%3, freezes:i%5 === 0 ? 1 : 0});
+    assert.equal(status.level, 0);
+  }
+});
+
+test('a slower stable route recovers, rising delay or ongoing loss never resets the baseline', () => {
+  for (const kind of ['stable', 'growing', 'loss', 'stalls']) {
+    const next = path();
+    next({rtt:10}); next({rtt:10});
+    let status;
+    for (let i=0; i<20; i++) {
+      status = next({rtt:kind === 'growing' ? 140 + i*5 : 140 + i%3,
+        lossPct:kind === 'loss' ? 2 : 0, freezes:kind === 'stalls' ? 1 : 0});
+      if (i===1) assert.equal(status.level, ['loss', 'stalls'].includes(kind) ? 1 : 0);
+    }
+    if (kind === 'stable' || kind === 'growing') {
+      assert.equal(status.level, 0);
+      // The reference RTT must follow only a plateau. Moderate jitter unmasks
+      // a growing queue that was never accepted as a new baseline.
+      next({jitter:18, rtt:kind === 'stable' ? 141 : 240});
+      assert.equal(next({jitter:18, rtt:kind === 'stable' ? 141 : 245}).level, kind === 'stable' ? 0 : 1);
+    }
+    else assert.ok(status.level >= 1);
+  }
+});
+
+test('a clear return to low latency restores motion before raising bitrate', () => {
+  const next = path();
+  for (let i=0; i<6; i++) next({rtt:120, freezes:1});
+  for (let i=1; i<=8; i++) assert.equal(next({rtt:5}).level, i<4 ? 2 : i<8 ? 1 : 0);
+});
+
 test('detect growing queues and bound browser playout hints', () => {
   const next = path();
   next({rtt:30});
-  next(); next();
+  next({jitter:18}); next({jitter:18});
   assert.equal(next().level, 1);
   assert.equal(next({jitter:95}).target, 80);
   assert.equal(next({rtt:30}).target, 75);

@@ -78,31 +78,48 @@ export function captureBounds(display, resolution, touch, screenWidth, screenHei
 // long-distance RTT alone isn't evidence of congestion. Use sustained changes.
 export function createGovernor() {
   let level = 0, bad = 0, good = 0, last = 0, floor = null, target = null;
-  let probing = true;
+  let probing = true, fast = 0;
+  const plateau = [];
   return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter, freezes = 0 }, profile) {
     if (!Number.isFinite(now) || now <= last) return null;
-    if (now - last > 3500) { bad = good = 0; floor = null; }
+    if (now - last > 3500) { bad = good = fast = plateau.length = 0; floor = null; }
     last = now;
-    if (pktsDelta < 15) { bad = good = 0; return null; }
+    if (pktsDelta < 15) { bad = good = fast = plateau.length = 0; return null; }
     const validRtt = Number.isFinite(rtt) && rtt >= 0;
     if (validRtt) floor = floor === null ? rtt : Math.min(rtt, floor + 0.25);
-    const queue = validRtt ? rtt - floor : 0;
     const j = Number.isFinite(jitter) ? Math.max(0, jitter) : null;
     const stalled = freezes > 0 || framesDroppedDelta >= 4;
-    const stressed = lossPct >= 2 || stalled || j >= 35 || queue >= 60;
+    // A route change can move the RTT floor by hundreds of milliseconds.
+    // Re-learn it only after five quiet samples in a narrow, flat band.
+    if (validRtt && rtt - floor >= 20 && lossPct < 0.4 && framesDroppedDelta === 0 &&
+        !stalled && j !== null && j < 10) {
+      plateau.push(rtt);
+      if (plateau.length > 5) plateau.shift();
+      if (plateau.length === 5 && Math.max(...plateau) - Math.min(...plateau) <= 12 &&
+          rtt <= plateau[0] + 4) {
+        floor = Math.min(...plateau);
+        plateau.length = 0;
+      }
+    } else plateau.length = 0;
+    const queue = validRtt ? rtt - floor : 0;
+    const stressed = lossPct >= 2 || stalled || j >= 35 || (queue >= 60 && (j >= 15 || lossPct >= 1));
     const stable = lossPct < 1 && !stalled && framesDroppedDelta <= 1 && j < 15 && queue < 20;
-    // Packet loss alone can persist even at a very low bitrate. Only shed
-    // frames or pixels when the decoder stalls or its queue keeps growing.
-    const escalate = level === 0 ? stressed : level === 1 ? stalled || queue >= 90 : stalled;
+    // A longer route can raise RTT even when playback is smooth. Require
+    // jitter or loss to corroborate a deep queue before cutting frame rate.
+    const congested = queue >= 90 && (j >= 20 || lossPct >= 2);
+    const escalate = level === 0 ? stressed : stalled || (level === 1 && congested);
     bad = escalate ? bad + 1 : 0;
     good = stable ? good + 1 : 0;
+    const clear = stable && validRtt && rtt <= 25 && queue < 8 && lossPct === 0 &&
+      framesDroppedDelta === 0 && j !== null && j < 6;
+    fast = clear ? fast + 1 : 0;
     if (level < 3 && bad >= [2, 4, 8][level]) {
       level++;
       probing = false;
-      bad = good = 0;
-    } else if (level > 0 && good >= 8) {
+      bad = good = fast = 0;
+    } else if (level > 0 && (good >= 8 || fast >= 4)) {
       level--;
-      bad = good = 0;
+      bad = good = fast = 0;
     } else if (good >= 2) {
       probing = false;
     }

@@ -154,7 +154,7 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
     CheckResult res;
     res.currentVersion = currentVersion();
     if (manifestUrlOverride.empty()) {
-        if (manual) res.error = "Adaptive fork: update manually from your local build.";
+        if (manual) res.error = "Run Update-Adaptive.ps1 in the portable folder to check github.com/yarik1390/tailremote/releases.";
         return res;
     }
 

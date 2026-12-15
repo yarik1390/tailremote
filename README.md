@@ -1,5 +1,16 @@
-> **TailRemote Adaptive · local fork · 15 December 2026**
-> Start with [the fork guide](ADAPTIVE.md). This branch changes quality controls and Windows access defaults. The original project notes, links, downloads, benchmarks, signatures and installation instructions below describe upstream TailRemote.
+# TailRemote Adaptive
+
+An independent Windows x64 fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote). Smart Quality adapts to changing networks, Mobile limits data use, and Desktop Clarity keeps text at the selected resolution.
+
+**[Setup and profiles](ADAPTIVE.md) · [Adaptive releases](https://github.com/yarik1390/tailremote/releases) · [Updating](ADAPTIVE.md#updates)**
+
+The unsigned portable build requires an explicit list of trusted Tailscale viewers. A listed viewer can control your computer. Read the guide before enabling access. Keep the private viewer list out of Git and release archives.
+
+---
+
+## Original project documentation
+
+Downloads, signatures, benchmarks and installation instructions below refer to upstream TailRemote.
 
 <div align="center">
 
