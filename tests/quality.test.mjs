@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { captureBounds, initialBudget, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
+import { captureBounds, initialBudget, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
 
 test('new phones and desktops start with appropriate caps, existing choices migrate', () => {
   assert.equal(restoreQuality({}, true).profile, 'mobile');
@@ -33,6 +33,23 @@ test('every profile respects negotiated FPS, bitrate range and manual settings',
   assert.equal(restoreQuality({profile:'custom',bitrate:80}, false, {maxVideoMbps:100}).bitrate, 80);
   assert.equal(streamLimits(preset('clarity'), rates, 3).scale, 100);
   assert.equal(streamLimits(preset('saver'), rates).maxBitrateMbps, 3);
+});
+
+test('stream and display writes share a counter scoped to the negotiated session', () => {
+  const a = { qualityRevision:0 }, b = { qualityRevision:0 };
+  assert.equal(nextQualityRevision(a), 1);
+  assert.equal(nextQualityRevision(a), 2);
+  assert.equal(nextQualityRevision(b), 1);
+  assert.equal(JSON.stringify({qualityRevision:nextQualityRevision({})}), '{}');
+});
+
+test('keep-resolution adapts FPS and bitrate, including after a custom edit and reload', () => {
+  const saved = { ...preset('clarity'), profile:'custom', bitrate:21 };
+  const restored = restoreQuality(saved, false);
+  assert.equal(restored.keepResolution, true);
+  assert.deepEqual(streamLimits(restored, rates, 3), { fps:30, maxBitrateMbps:2, scale:100 });
+  assert.equal(restoreQuality({ ...saved, keepResolution:'true' }, false).keepResolution, false);
+  assert.equal(streamLimits(restoreQuality({ ...saved, profile:'smart' }, false), rates, 3).scale, 75);
 });
 
 test('capture limits account for pixel ratio, viewer size, and portrait orientation', () => {
@@ -110,6 +127,32 @@ test('sparse traffic and long gaps break congestion streaks', () => {
   assert.equal(next({lossPct:10}).level, 0);
   assert.equal(next({lossPct:10}, 10000).level, 0);
 });
+
+test('only consecutive severe loss on active, disrupted video skips the first limit', () => {
+  const stress = {lossPct:12, jitter:15, pktsDelta:80};
+  for (const extra of [{}, {jitter:2, freezes:1}, {jitter:null, framesDroppedDelta:4}]) {
+    const next = path();
+    assert.equal(next({...stress,...extra}).level, 0);
+    const state = next({...stress,...extra});
+    assert.equal(state.level, 2);
+    assert.equal(state.probing, false);
+    assert.deepEqual(streamLimits(preset('smart'), rates, state.level),
+      {fps:30, maxBitrateMbps:2, scale:100});
+    for (let i=1; i<=8; i++) assert.equal(next().level, i<8 ? 2 : 1);
+  }
+  for (const extra of [{pktsDelta:79}, {lossPct:11.9}, {jitter:14}, {jitter:null}]) {
+    const next = path();
+    next({...stress,...extra});
+    assert.equal(next({...stress,...extra}).level, 1);
+  }
+  for (const gap of ['idle','quiet','late']) {
+    const next = path();
+    next(stress);
+    if (gap === 'idle') next({pktsDelta:1});
+    if (gap === 'quiet') next({});
+    assert.equal(next(stress, gap === 'late' ? 5000 : 1000).level, 0);
+  }
+});
 test('a flat RTT jump with occasional stalls keeps the motion limit', () => {
   const next = path();
   next({rtt:5}); next({rtt:5});
@@ -144,6 +187,34 @@ test('a clear return to low latency restores motion before raising bitrate', () 
   const next = path();
   for (let i=0; i<6; i++) next({rtt:120, freezes:1});
   for (let i=1; i<=8; i++) assert.equal(next({rtt:5}).level, i<4 ? 2 : i<8 ? 1 : 0);
+});
+
+test('a longer route with steady, moderate loss limits bandwidth but retains motion', () => {
+  const next = path();
+  next({rtt:3});
+  for (let i=0; i<20; ++i) {
+    const status = next({rtt:101+i%4, jitter:3, lossPct:3});
+    assert.equal(status.level, i === 0 ? 0 : 1);
+  }
+  // A growing backlog or severe sustained loss still warrants a frame-rate cut.
+  for (let i=1; i<=4; i++) {
+    const status = next({rtt:104+i*12, jitter:3, lossPct:3});
+    assert.equal(status.level, i<4 ? 1 : 2);
+  }
+  const severe = path();
+  severe({rtt:3});
+  for (let i=1; i<=6; i++)
+    assert.equal(severe({rtt:110, lossPct:8}).level, i<2 ? 0 : i<6 ? 1 : 2);
+});
+
+test('a verified new RTT floor restores motion one step before lifting bandwidth', () => {
+  const next = path();
+  next({rtt:2});
+  for (let i=0; i<6; i++) next({rtt:120, freezes:1});
+  for (let i=0; i<6; i++) assert.equal(next({rtt:120+i*5}).level, 2);
+  assert.equal(next({rtt:115, lossPct:3}).level, 2);
+  for (let i=1; i<=5; ++i) assert.equal(next({rtt:65+i%3}).level, i<5 ? 2 : 1);
+  for (let i=1; i<=8; ++i) assert.equal(next({rtt:65}).level, i<8 ? 1 : 0);
 });
 
 test('detect growing queues and bound browser playout hints', () => {

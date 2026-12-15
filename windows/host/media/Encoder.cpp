@@ -241,6 +241,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     mft_.As(&codecApi_);
+    const auto tuning = encoderTuning(nvencVbr_, hevc, w, h, fps_, targetBitrate_);
     const UINT32 rcMode = (vbrRateControl_ || nvencVbr_)
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;
@@ -248,7 +249,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     if (vbrRateControl_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else if (nvencVbr_) {
-        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
+        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning.minQP);
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     } else {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
@@ -256,7 +257,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
+    setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(tuning.gopFrames));
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
 
     ComPtr<IMFMediaType> outType;
@@ -317,7 +318,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     if (vbrRateControl_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else if (nvencVbr_) {
-        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
+        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning.minQP);
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);

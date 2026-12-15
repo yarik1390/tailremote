@@ -19,7 +19,32 @@ const {
   createHevcFallbackTracker,
   readInboundVideoDiag,
 } = await import('../web/session.js');
-const { createWeakNetworkDetector } = await import('../web/overlay.js');
+const { createWeakNetworkDetector, videoStats } = await import('../web/overlay.js');
+
+const { formatBitrate } = await import('../web/panels.js');
+
+test('use the transport selected for video after a network handoff', () => {
+  const active = { type:'candidate-pair', currentRoundTripTime:0.021 };
+  const old = { type:'candidate-pair', nominated:true, state:'succeeded', currentRoundTripTime:0.4 };
+  const video = { type:'inbound-rtp', mediaType:'video', transportId:'tr' };
+  const stats = new Map([
+    ['inbound', video], ['tr', { type:'transport', selectedCandidatePairId:'active' }],
+    ['active', active], ['old', old],
+  ]);
+  assert.deepEqual(videoStats(stats), { videoIn:video, pair:active });
+  stats.delete('active');
+  assert.equal(videoStats(stats).pair, old);
+  stats.delete('old');
+  assert.equal(videoStats(stats).pair, undefined);
+});
+
+test('show low bitrates without rounding active video down to zero Mbps', () => {
+  assert.equal(formatBitrate(0.038), '38 kbps');
+  assert.equal(formatBitrate(1.02), '1.0 Mbps');
+  assert.equal(formatBitrate(0), '0 kbps');
+  assert.equal(formatBitrate(null), '');
+  assert.equal(formatBitrate(-2), '');
+});
 
 test('summarizeRtcStats formats succeeded pair and video counters', () => {
   const report = new Map([

@@ -281,14 +281,15 @@ class HTTPContract(unittest.TestCase):
             self.assertIn(f'<script nonce="{nonce}">'.encode(),body)
             self.assertEqual(b'window.__trInitialStatus=' in body,authorized)
             self.assertFalse(token.encode() in body, 'Direct credential in viewer HTML')
-            for key in (b'"sessions":', b'"lan":', b'"direct":', b'"lastServiceChildExitCode":'):
+            for key in (b'"sessions":', b'"lan":', b'"direct":', b'"lastServiceChildExitCode":', b'"virtualDisplayDriverInstalled":'):
                 self.assertFalse(key in body, 'Management data in viewer HTML')
         local = json.loads(self.request('/api/status')[2])
         self.assertTrue(local['direct']['token'] == token)
         self.assertIn('sessions',local)
+        self.assertIn('virtualDisplayDriverInstalled',local)
         direct = json.loads(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=p)[2])
         self.assertIn('displays',direct)
-        self.assertFalse({'direct','lan','sessions','wakeablePeers'} & direct.keys())
+        self.assertFalse({'direct','lan','sessions','wakeablePeers','virtualDisplayDriverInstalled'} & direct.keys())
         self.assertEqual(self.request('/api/status')[1]['cache-control'],'no-store')
         self.assertEqual(self.request('/api/status',port=p)[1]['referrer-policy'],'no-referrer')
 

@@ -2,6 +2,7 @@
 #include "media/CapturePolicy.h"
 #include "Input.h"
 #include "Loopback.h"
+#include "QualityRevision.h"
 #include "RtcMedia.h"
 #include <tailrtc.h>
 #include <atomic>
@@ -49,7 +50,12 @@ public:
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr,
-                      std::optional<int> captureScale = std::nullopt);
+                      std::optional<int> captureScale = std::nullopt,
+                      QualityRevision revision = std::nullopt);
+    enum class DisplaySwitchResult { Applied, Ignored, Unavailable, Failed };
+    DisplaySwitchResult requestDisplaySwitch(std::optional<Display> display, std::optional<int> fps,
+                                            std::optional<int> maxBitrate, std::optional<bool> showCursor,
+                                            QualityRevision revision);
     bool switchDisplay(Display display, std::optional<int> fps, std::optional<int> maxBitrate,
                        std::optional<bool> showCursor = std::nullopt,
                        std::optional<std::string> expectedDisplayId = std::nullopt);
@@ -73,6 +79,9 @@ private:
     static void onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len);
 
     void configureStream(int fps, int maxBitrate);
+    bool switchDisplayLocked(Display display, std::optional<int> fps, std::optional<int> maxBitrate,
+                             std::optional<bool> showCursor,
+                             const std::optional<std::string>& expectedDisplayId);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy);
     void syncAudioLocked(bool wantAudio);
 
@@ -85,7 +94,10 @@ private:
     std::unique_ptr<VideoPipeline> video_;
     Loopback loopback_;
 
-    int fps_, maxBitrate_, startBitrate_;
+    int fps_, startBitrate_;
+    // Read the cap under negotiation_ or videoMutex_. Live changes hold both.
+    int maxBitrate_;
+    int lastTargetBitrate_; // Protected by videoMutex_.
     std::atomic_bool offered_{false};
     bool rateConfigured_ = false;
     std::string remoteIceUfrag_;
@@ -99,9 +111,8 @@ private:
     std::atomic<uint64_t> lastSasReqMs_{0};
     std::atomic<uint64_t> peerEventCount_{0};
     bool timerPeriodActive_ = false;
-    std::atomic<int> maxBitrateAtomic_{25000000};
-    std::atomic<int> lastTargetBitrate_{4000000};
     mutable std::mutex negotiation_;
+    QualityRevisionOrder qualityRevisions_;
     std::mutex videoMutex_;
     mutable std::mutex displayIdMutex_;
     mutable std::mutex livenessMutex_;

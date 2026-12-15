@@ -16,6 +16,12 @@ export const profiles = {
   custom:  ['Custom',         60, 25, 1080, false],
 };
 
+// Share one counter across stream edits and compatible display changes.
+// Older hosts do not advertise revisions, so omit the field for them.
+export function nextQualityRevision(session) {
+  return session.qualityRevision == null ? undefined : ++session.qualityRevision;
+}
+
 export function bitrateCeiling(host) {
   return host?.maxVideoMbps === 100 ? 100 : 50;
 }
@@ -23,7 +29,7 @@ export function bitrateCeiling(host) {
 export function preset(profile, host) {
   const [, fpsLimit, bitrate, resolution, adaptive] = profiles[profile];
   return { profile, fpsLimit, bitrate: bitrate === null ? null : Math.min(bitrate, bitrateCeiling(host)),
-    resolution, adaptive, dataSaver: profile === 'saver' };
+    resolution, adaptive, keepResolution: profile === 'clarity', dataSaver: profile === 'saver' };
 }
 
 export function restoreQuality(saved, phone, host) {
@@ -34,6 +40,7 @@ export function restoreQuality(saved, phone, host) {
       settings.bitrate = saved.bitrate;
     if ([0, 720, 1080, 1440, 2160].includes(saved.resolution)) settings.resolution = saved.resolution;
     settings.adaptive = saved.adaptive === true;
+    settings.keepResolution = saved.keepResolution === true;
     return settings;
   }
   if (Object.hasOwn(profiles, saved.profile)) return preset(saved.profile, host);
@@ -56,7 +63,7 @@ export function streamLimits(prefs, available, level = 0) {
   const maxBitrateMbps = step === 0 ? prefs.bitrate : Math.min(prefs.bitrate, step === 1 ? 3 : 2);
   // A size change recreates the Windows capture pipeline. Reserve it for
   // sustained stalls, and preserve native pixels in the text profile.
-  const scale = prefs.profile !== 'clarity' && step === 3 ? 75 : 100;
+  const scale = !prefs.keepResolution && step === 3 ? 75 : 100;
   return { fps, maxBitrateMbps, scale };
 }
 
@@ -78,19 +85,28 @@ export function captureBounds(display, resolution, touch, screenWidth, screenHei
 // long-distance RTT alone isn't evidence of congestion. Use sustained changes.
 export function createGovernor() {
   let level = 0, bad = 0, good = 0, last = 0, floor = null, target = null;
-  let probing = true, fast = 0;
-  const plateau = [];
+  let probing = true, fast = 0, severe = 0;
+  const plateau = [], recentRtt = [];
+  function resetSamples() {
+    bad = good = fast = severe = 0;
+    plateau.length = recentRtt.length = 0;
+  }
   return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter, freezes = 0 }, profile) {
     if (!Number.isFinite(now) || now <= last) return null;
-    if (now - last > 3500) { bad = good = fast = plateau.length = 0; floor = null; }
+    if (now - last > 3500) { resetSamples(); floor = null; }
     last = now;
-    if (pktsDelta < 15) { bad = good = fast = plateau.length = 0; return null; }
+    if (pktsDelta < 15) { resetSamples(); return null; }
     const validRtt = Number.isFinite(rtt) && rtt >= 0;
-    if (validRtt) floor = floor === null ? rtt : Math.min(rtt, floor + 0.25);
+    if (validRtt) {
+      floor = floor === null ? rtt : Math.min(rtt, floor + 0.25);
+      recentRtt.push(rtt);
+      if (recentRtt.length > 4) recentRtt.shift();
+    } else recentRtt.length = 0;
     const j = Number.isFinite(jitter) ? Math.max(0, jitter) : null;
     const stalled = freezes > 0 || framesDroppedDelta >= 4;
     // A route change can move the RTT floor by hundreds of milliseconds.
     // Re-learn it only after five quiet samples in a narrow, flat band.
+    let newFloor = false;
     if (validRtt && rtt - floor >= 20 && lossPct < 0.4 && framesDroppedDelta === 0 &&
         !stalled && j !== null && j < 10) {
       plateau.push(rtt);
@@ -99,25 +115,35 @@ export function createGovernor() {
           rtt <= plateau[0] + 4) {
         floor = Math.min(...plateau);
         plateau.length = 0;
+        newFloor = true;
       }
     } else plateau.length = 0;
     const queue = validRtt ? rtt - floor : 0;
     const stressed = lossPct >= 2 || stalled || j >= 35 || (queue >= 60 && (j >= 15 || lossPct >= 1));
     const stable = lossPct < 1 && !stalled && framesDroppedDelta <= 1 && j < 15 && queue < 20;
-    // A longer route can raise RTT even when playback is smooth. Require
-    // jitter or loss to corroborate a deep queue before cutting frame rate.
-    const congested = queue >= 90 && (j >= 20 || lossPct >= 2);
+    // A flat, longer route with moderate random loss still gets a bitrate
+    // cut. Preserve motion unless jitter, worsening delay or loss warrants it.
+    const rising = recentRtt.length === 4 && rtt - recentRtt[0] >= 12;
+    const congested = queue >= 90 && (j >= 20 || lossPct >= 6 ||
+      (lossPct >= 2 && (j === null || j >= 10 || rising)));
     const escalate = level === 0 ? stressed : stalled || (level === 1 && congested);
     bad = escalate ? bad + 1 : 0;
     good = stable ? good + 1 : 0;
     const clear = stable && validRtt && rtt <= 25 && queue < 8 && lossPct === 0 &&
       framesDroppedDelta === 0 && j !== null && j < 6;
     fast = clear ? fast + 1 : 0;
-    if (level < 3 && bad >= [2, 4, 8][level]) {
+    // At very high loss, waiting six seconds for a frame-rate cut can
+    // starve playback. Require a second active, disrupted sample first.
+    severe = pktsDelta >= 80 && lossPct >= 12 && (stalled || j >= 15) ? severe + 1 : 0;
+    if (level < 2 && severe >= 2) {
+      level = 2;
+      probing = false;
+      bad = good = fast = severe = 0;
+    } else if (level < 3 && bad >= [2, 4, 8][level]) {
       level++;
       probing = false;
       bad = good = fast = 0;
-    } else if (level > 0 && (good >= 8 || fast >= 4)) {
+    } else if (level > 0 && (good >= 8 || fast >= 4 || (level === 2 && newFloor))) {
       level--;
       bad = good = fast = 0;
     } else if (good >= 2) {

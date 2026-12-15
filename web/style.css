@@ -652,6 +652,13 @@ body.view-mode {
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
+#qualityReport strong {
+  display: block;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
 #statsHud {
   max-width: calc(100% - 32px);
   line-height: 1.35;

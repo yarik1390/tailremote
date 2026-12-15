@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Preview 2.1.0-adaptive.5 · 15 December 2026 · Windows x64
+Preview 2.1.0-adaptive.6 · 15 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -16,12 +16,23 @@ The allowlist is an extra device restriction. An approved peer can control the d
 
 Use Quit from the tray to stop access. Closing the panel can leave the host running. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
 
-## What changed in Preview 4
+## What changed in Preview 6
+
+- Windows packages combine the viewer scripts into one file. The browser starts measuring refresh rate as it loads the page. A physical display below 82 Hz or a profile capped at 60 fps or less can start streaming before measurement finishes.
+- The Stream panel shows measured resolution, decoded frames per second and received bitrate above the current limits. The panel and the stats overlay share the same measurements. Open Advanced for the encoder, decoder and network path.
+- **Adapt quality → Keep resolution** lets Windows lower bitrate and frame rate during congestion while retaining the requested capture dimensions. Desktop Clarity uses this setting, including when you customize its bitrate. The physical display, browser and codec can still limit the initial size.
+- Live edits wait for a pending display switch. On an updated Windows host, a manual edit can take effect while a previous quality request is still in flight. The host orders changes per session, so delayed or duplicate requests cannot undo newer settings. A failed switch from an old session leaves a replacement session connected.
+- Stream, display and diagnostic requests have time limits, including on browsers without `AbortSignal.timeout`. If browser statistics or decoded frames stop advancing for more than 2.5 seconds, the viewer clears the previous live video reading on its next check.
+- When a route gets longer, moderate packet loss still limits bitrate. A stable delay alone no longer cuts smooth playback to 30 fps. After a confirmed change to a healthy route, the viewer can restore motion before lifting the bitrate limit.
+- Under severe loss with jitter or stalled playback, the viewer can lower frame rate and bitrate after two samples. This leaves more time for each frame to arrive and keeps the original capture size.
+- On NVIDIA hardware, H.264 streams opened at 60 fps or above, at least 900 pixels on the shorter side and at least 3 Mbps use a minimum quantizer of 17 and a periodic keyframe interval of eight seconds at the opening frame rate. The encoder can spend more bits on text edges. Recovery requests still trigger keyframes. This tuning leaves the bitrate controller, lower-budget starts, HEVC and other encoders unchanged.
+
+## Viewer safeguards and updates
 
 - The Windows portable build sends compressed scripts and styles when the browser accepts gzip. Browsers can reuse those files after checking them with the host. Viewer HTML and API responses remain uncached. Keep the matching Web folder with the executable.
 - The viewer page uses a fresh script nonce and restricts resources to the host and local media. It disables camera, microphone, location and display capture requests from the page. Receiving remote audio, clipboard controls and fullscreen remain available. Direct mode still uses HTTP and requires a trusted network or encrypted VPN.
 - The viewer HTML omits local sharing tokens, LAN interface lists and other sessions' diagnostics. The local management API retains those details. Authorized tailnet viewers still get the Wake-on-LAN choices. Review who can use this feature when adding trusted viewers.
-- A temporary network or server error during automatic quality adjustment triggers up to three retries on active video, after at least 1, 2 and 4 seconds. The viewer recomputes the requested limits each time. Permission errors pause adaptation immediately. Manual changes reset the controller.
+- A temporary network or server error during automatic quality adjustment triggers up to three retries on active video, after at least 1, 2 and 4 seconds. The viewer recomputes the requested limits each time. Permission errors pause adaptation immediately. If an older host cannot order requests and a connection fails mid-write, the viewer pauses adaptation until the next manual edit opens a fresh session.
 
 ## Choosing a profile
 
@@ -41,9 +52,13 @@ Use Quit from the tray to stop access. Closing the panel can leave the host runn
 
 Limits are requests. The display, browser, codec, GPU and congestion control determine delivery. Profiles do not resize the physical monitor. A change to the requested image bounds renegotiates video and can briefly interrupt the stream. Frame and bitrate changes normally apply live. Edits create a Custom profile saved in this browser per display. Existing Maxxing and Data Saver choices are retained. The toolbar indicates the configured frame limit, while the stats overlay shows measured FPS.
 
-Smart Quality starts at up to 3 Mbps. Two consecutive healthy samples of active video unlock its 35 Mbps ceiling. The Stream panel shows the current limits below your saved choices. The sender still decides how much of that bandwidth to use.
+Smart Quality starts at up to 3 Mbps. Two consecutive healthy samples of active video unlock its 35 Mbps ceiling. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
 
-With adaptation on, two consecutive samples of high loss, high jitter, extra delay accompanied by loss or jitter, or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or substantial extra delay accompanied by loss or jitter lower those limits to 2 Mbps and 30 FPS. Only eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Desktop Clarity keeps the pixel count. These limits never increase a lower user setting. Eight consecutive healthy samples of active video restore one step. A lossless connection with low jitter and at most 25 ms round-trip time can recover a step in four samples. Five quiet samples at a steady higher round-trip time let the viewer learn a new baseline after a network change. The viewer samples about once per second and ignores sparse traffic.
+With adaptation on, two consecutive samples of high loss, high jitter, extra delay accompanied by loss or jitter, or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or sustained congestion lower those limits to 2 Mbps and 30 FPS. Moderate loss on a longer, stable route can retain 60 FPS.
+
+The viewer can go directly to 2 Mbps and 30 FPS after two consecutive samples with at least 80 packets, at least 12% loss and either a stall or at least 15 ms of jitter. Eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Desktop Clarity and Custom with Keep resolution skip that final size change. These limits never increase a lower user setting.
+
+Eight consecutive healthy samples of active video restore one step. A lossless connection with low jitter and at most 25 ms round-trip time can recover a step in four samples. Five quiet samples at a steady higher round-trip time let the viewer learn a new baseline after a network change. If the viewer was at the 30 FPS step, that confirmation restores up to 60 FPS and 3 Mbps. Further recovery requires another healthy run. The viewer samples about once per second and ignores sparse traffic.
 
 The browser buffer hint tracks jitter and loss independently. Browsers can ignore that hint. LAN Extreme, Maxxing and Data Saver keep fixed viewer limits. Host congestion control still applies.
 
@@ -80,13 +95,24 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.5 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.1.0-adaptive.6 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
-node --test tests/quality.test.mjs
+node --test tests/*.test.mjs
 python tests/web_smoke.py
 python tests/quality_browser.py
+python tests/quality_transitions.py
+python tests/startup_browser.py
 .\tests\update_adaptive.ps1
 ```
 
-The browser test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.5`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.1.0.5-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.1.0.5`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The browser tests need Python Playwright and Chrome. Set CHROME to the browser executable if necessary. Packaging requires the pinned Windows x64 esbuild 0.28.2 executable. Set `ESBUILD_PATH` to its absolute path. The packager verifies the executable digest before running it. To stage the viewer without creating a release, use a new directory.
+
+```powershell
+npm install --prefix "$PWD\dist\tools" --no-audit --no-fund --ignore-scripts --save-exact @esbuild/win32-x64@0.28.2
+$env:ESBUILD_PATH = "$PWD\dist\tools\node_modules\@esbuild\win32-x64\esbuild.exe"
+python tests/package_adaptive.py
+python scripts/package-adaptive.py --stage-web dist/preview-web
+```
+
+The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.6`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.1.0.6-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.1.0.6`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

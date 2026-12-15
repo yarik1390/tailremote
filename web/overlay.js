@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { getLanguage, t } from './i18n.js';
-import { formatNetworkPath } from './panels.js';
+import { formatBitrate, formatNetworkPath } from './panels.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -76,6 +76,18 @@ const TOUCH_CURSORS = {
   },
 };
 
+// A retired route can remain nominated in the same report. Prefer the
+// transport actually carrying this video track when adapting to its RTT.
+export function videoStats(report) {
+  let videoIn, nominated;
+  for (const s of report.values()) {
+    if (s.type === 'inbound-rtp' && (s.kind === 'video' || s.mediaType === 'video')) videoIn = s;
+    if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') nominated = s;
+  }
+  const selected = report.get(videoIn?.transportId)?.selectedCandidatePairId;
+  return { videoIn, pair: report.get(selected) ?? nominated };
+}
+
 export function createWeakNetworkDetector({ warmupTicks = 5, requiredStreak = 4 } = {}) {
   let ticks = 0;
   let streak = 0;
@@ -150,8 +162,10 @@ export function initOverlay({
   const touchCursor = $('touchCursor');
   let updatePollTimer;
   let updatePollGeneration = 0;
-  let hudTimer;
+  let hudTimer, hudGeneration = 0;
+  let pathRequest = null;
   let hudPrev = null;
+  let latestVideoTime = -Infinity;
   let hudPath = '';
   let hudPathSession = null;
   let hudPathFetchedAt = 0;
@@ -255,7 +269,9 @@ export function initOverlay({
 
   refreshHud = () => {
     clearInterval(hudTimer);
+    const generation = ++hudGeneration;
     hudPrev = null;
+    getPanels()?.streamStats?.clearMedia();
     const hud = $('statsHud');
     const showHud = Boolean(getPrefs()?.hud);
     hud.hidden = !showHud;
@@ -266,11 +282,23 @@ export function initOverlay({
     const sampleHud = async () => {
       if (document.visibilityState !== 'visible') return;
       const session = getCurrent();
+      const panel = getPanels()?.streamStats;
+      const connected = session?.pc.connectionState === 'connected';
+      panel?.reset(connected ? session : null);
+      if (session !== hudPathSession || !connected) {
+        hudPrev = null;
+        if (session !== hudPathSession) latestVideoTime = -Infinity;
+        hudPath = '';
+        hudPathSession = session;
+        hudPathFetchedAt = 0;
+        setRevealRelayState('');
+        if (showHud) {
+          $('statsHudText').textContent = t('hud.connecting');
+          $('statsHudDot').className = 'hudDot';
+        }
+      }
       if (!session) {
         setRevealNetState('ok');
-        setRevealRelayState('');
-        hudPath = '';
-        hudPathSession = null;
         if (weakNetSession !== null) {
           weakNet.reset();
           weakNetSession = null;
@@ -287,51 +315,75 @@ export function initOverlay({
         weakNetSession = null;
         return;
       }
-      if (session.id) {
-        const nowMs = Date.now();
-        if (hudPathSession !== session || nowMs - hudPathFetchedAt >= 5000) {
-          hudPathSession = session;
-          hudPathFetchedAt = nowMs;
-          api('/api/sessions/' + encodeURIComponent(session.id) + '/stats')
-            .then((rec) => {
-              if (getCurrent() !== session) return;
-              hudPath = rec.networkPath || '';
-              setRevealRelayState(hudPath);
-            })
-            .catch(() => {});
+      if (!connected) return;
+      // Do not keep calling an old decoder report live if getStats stalls,
+      // returns no inbound video, or stops advancing its timestamp.
+      const readAt = performance.now();
+      if (hudPrev && readAt - hudPrev.readAt > 2500) {
+        hudPrev = null;
+        panel?.clearMedia();
+        if (showHud) {
+          $('statsHudText').textContent = t('hud.waiting');
+          $('statsHudDot').className = 'hudDot';
         }
+      }
+      const valid = () => generation === hudGeneration && session === getCurrent() &&
+        session.pc.connectionState === 'connected' && document.visibilityState === 'visible';
+      const nowMs = Date.now();
+      if (session.id && pathRequest !== session &&
+          nowMs - hudPathFetchedAt >= (panel?.detailed ? 900 : 5000)) {
+        pathRequest = session;
+        hudPathFetchedAt = nowMs;
+        api('/api/sessions/' + encodeURIComponent(session.id) + '/stats', 'GET', undefined, 4000)
+          .then((rec) => {
+            if (!valid()) return;
+            hudPath = rec.networkPath || '';
+            setRevealRelayState(hudPath);
+            getPanels()?.streamStats?.readSender(rec);
+          })
+          .catch((error) => {
+            if (valid()) getPanels()?.streamStats?.senderError(error);
+          })
+          .finally(() => { if (pathRequest === session) pathRequest = null; });
       }
       try {
         const report = await session.pc.getStats();
-        if (session !== getCurrent()) return;
-        recordRtcStats?.(report, session.pc);
-        let videoIn, codec, pair;
-        for (const s of report.values()) {
-          if (s.type === 'inbound-rtp' && s.kind === 'video') videoIn = s;
-          if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
-        }
-        if (videoIn?.codecId) codec = report.get(videoIn.codecId);
+        if (!valid() || performance.now() - readAt > 2500) return;
+        const { videoIn, pair } = videoStats(report);
         if (!videoIn) return;
+        const codec = report.get(videoIn.codecId);
         const now = videoIn.timestamp;
+        // Expiring a reading must not let an identical report revive it.
+        if (!Number.isFinite(now) || now <= latestVideoTime) return;
+        latestVideoTime = now;
+        recordRtcStats?.(report, session.pc);
         const bytes = videoIn.bytesReceived ?? 0;
         const recv = videoIn.packetsReceived ?? 0;
         const lost = videoIn.packetsLost ?? 0;
         const dropped = videoIn.framesDropped ?? 0;
         const freezeCount = videoIn.freezeCount ?? 0;
         const freezes = hudPrev?.session === session ? Math.max(0, freezeCount - hudPrev.freezeCount) : 0;
+        let fps = Number.isFinite(videoIn.framesPerSecond) ? Math.round(videoIn.framesPerSecond) : null;
         let mbps = null, lossPct = 0, pktsDelta = 0, framesDroppedDelta = 0, hasDelta = false;
         if (hudPrev && hudPrev.session === session && now > hudPrev.now) {
           hasDelta = true;
           const dt = (now - hudPrev.now) / 1000;
-          mbps = ((bytes - hudPrev.bytes) * 8) / (dt * 1e6);
+          if (bytes >= hudPrev.bytes) mbps = ((bytes - hudPrev.bytes) * 8) / (dt * 1e6);
+          if (fps === null && videoIn.framesDecoded >= hudPrev.frames)
+            fps = Math.round((videoIn.framesDecoded - hudPrev.frames) / dt);
           const dRecv = Math.max(0, recv - hudPrev.recv);
           const dLost = Math.max(0, lost - hudPrev.lost);
           pktsDelta = dRecv + dLost;
           lossPct = pktsDelta > 0 ? (dLost * 100) / pktsDelta : 0;
           framesDroppedDelta = Math.max(0, dropped - hudPrev.dropped);
         }
-        hudPrev = { session, now, bytes, recv, lost, dropped, freezeCount };
-        const fps = Number.isFinite(videoIn.framesPerSecond) ? Math.round(videoIn.framesPerSecond) : null;
+        // The statistics clock can keep ticking even if the decoder has
+        // stopped. Network measurements remain useful during a video stall.
+        const frames = videoIn.framesDecoded;
+        const decodedAt = Number.isFinite(frames) && frames === hudPrev?.frames ? hudPrev.decodedAt : readAt;
+        const stalled = readAt - decodedAt > 2500;
+        hudPrev = { session, now, bytes, recv, lost, dropped, freezeCount, frames, readAt, decodedAt };
+        getPanels()?.streamStats?.readReceiver(videoIn, codec, pair, fps, mbps, stalled);
         const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
         const barState =
           (rtt !== null && rtt >= 260) || lossPct >= 4
@@ -371,18 +423,18 @@ export function initOverlay({
         if (!getPrefs()?.hud) return;
         const relayLabel = hudPath.startsWith('relay:') ? formatNetworkPath(hudPath) : null;
         const parts = [
-          codec?.mimeType ? codec.mimeType.split('/')[1]?.toUpperCase() : null,
-          videoIn.frameWidth ? videoIn.frameWidth + '×' + videoIn.frameHeight : null,
-          fps !== null ? fps + ' fps' : null,
+          stalled ? t('hud.waiting') : codec?.mimeType?.split('/')[1]?.toUpperCase(),
+          !stalled && videoIn.frameWidth ? videoIn.frameWidth + '×' + videoIn.frameHeight : null,
+          !stalled && fps !== null ? fps + ' fps' : null,
           Number.isFinite(videoIn.jitter) ? Math.round(videoIn.jitter * 1000) + ' ms jitter' : null,
           rtt !== null ? rtt + ' ms' : null,
           relayLabel,
-          mbps !== null ? mbps.toFixed(1) + ' Mbps' : null,
+          formatBitrate(mbps),
           lossPct >= 0.1 ? t('hud.loss', { pct: lossPct.toFixed(1) }) : t('hud.loss', { pct: '0' }),
         ].filter(Boolean);
         $('statsHudText').textContent = parts.join(' · ') || t('hud.waiting');
         const state =
-          (rtt !== null && rtt >= 100) || lossPct >= 3
+          stalled || (rtt !== null && rtt >= 100) || lossPct >= 3
             ? 'err'
             : (rtt !== null && rtt >= 40) || lossPct >= 1
               ? 'warn'

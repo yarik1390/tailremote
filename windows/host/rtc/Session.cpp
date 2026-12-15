@@ -42,7 +42,7 @@ bool Rtc::ensureHevcSupported() {
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds),
-      fps_(fps), maxBitrate_(maxBitrate), maxBitrateAtomic_(maxBitrate),
+      fps_(fps), maxBitrate_(maxBitrate),
       lastTargetBitrate_(std::min(4000000, std::max(300000, maxBitrate))),
       displayId_(display_.id) {
     double width = display_.bounds.right - display_.bounds.left;
@@ -115,17 +115,18 @@ void Session::onRequestKeyframeCb(void* ud) {
 
 void Session::onTargetBitrateCb(void* ud, uint32_t bps) {
     auto* self = static_cast<Session*>(ud);
-    const int cap = std::max(300000, self->maxBitrateAtomic_.load(std::memory_order_relaxed));
-    const int clamped = std::clamp(static_cast<int>(bps), 300000, cap);
-    const int prev = self->lastTargetBitrate_.exchange(clamped, std::memory_order_relaxed);
-    const int effectivePrev = std::min(prev, cap);
-    if (tr_pacer_bitrate_dropped(effectivePrev, clamped)) {
-        http::globalTransferPacer().noteCongestion();
+    bool dropped;
+    {
+        // Check the cap under the same lock as the encoder update. Otherwise
+        // an old feedback callback can overwrite a newer manual limit.
+        std::lock_guard lock(self->videoMutex_);
+        const int cap = std::max(300000, self->maxBitrate_);
+        const int target = std::clamp(static_cast<int>(bps), 300000, cap);
+        dropped = tr_pacer_bitrate_dropped(self->lastTargetBitrate_, target);
+        self->lastTargetBitrate_ = target;
+        if (self->video_) self->video_->setTargetBitrate(target);
     }
-    std::lock_guard lock(self->videoMutex_);
-    if (self->video_) {
-        self->video_->setTargetBitrate(clamped);
-    }
+    if (dropped) http::globalTransferPacer().noteCongestion();
 }
 
 void Session::onDataChannelOpenCb(void* ud, const char* label) {
@@ -335,23 +336,17 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
 void Session::configureStream(int fps, int cap) {
     fps_ = fps;
-    maxBitrate_ = cap;
-    maxBitrateAtomic_.store(cap, std::memory_order_relaxed);
     const int clampedCap = std::max(300000, cap);
-    int prevTarget = lastTargetBitrate_.load(std::memory_order_relaxed);
-    while (prevTarget > clampedCap &&
-           !lastTargetBitrate_.compare_exchange_weak(prevTarget, clampedCap, std::memory_order_relaxed)) {}
     rateConfigured_ = true;
-    if (transport_) {
-        tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(clampedCap));
-    }
     {
         std::lock_guard lock(videoMutex_);
-        if (video_) {
-            // A live limit change must not raise the encoder above TailRTC's
-            // latest estimate. Let congestion control probe for headroom.
-            video_->setTargetBitrate(std::min(lastTargetBitrate_.load(std::memory_order_relaxed), clampedCap));
-        }
+        maxBitrate_ = cap;
+        // Raising the ceiling must not raise the target above TailRTC's estimate.
+        lastTargetBitrate_ = std::min(lastTargetBitrate_, clampedCap);
+        if (video_) video_->setTargetBitrate(lastTargetBitrate_);
+    }
+    if (transport_) {
+        tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(clampedCap));
     }
     std::lock_guard lock(stats->mutex);
     stats->captureFps.store(fps, std::memory_order_relaxed);
@@ -359,8 +354,9 @@ void Session::configureStream(int fps, int cap) {
 }
 
 bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor,
-                           std::string* err, std::optional<int> captureScale) {
+                           std::string* err, std::optional<int> captureScale, QualityRevision revision) {
     std::lock_guard lock(negotiation_);
+    if (!qualityRevisions_.accept(revision, fps || cap || captureScale)) return true;
     if (!rateConfigured_) {
         if (err) *err = "Stream is not ready";
         return false;
@@ -373,10 +369,26 @@ bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::
     return true;
 }
 
+Session::DisplaySwitchResult Session::requestDisplaySwitch(std::optional<Display> display,
+                                                           std::optional<int> fps, std::optional<int> cap,
+                                                           std::optional<bool> showCursor, QualityRevision revision) {
+    std::lock_guard lock(negotiation_);
+    if (!qualityRevisions_.accept(revision, true)) return DisplaySwitchResult::Ignored;
+    if (!display) return DisplaySwitchResult::Unavailable;
+    return switchDisplayLocked(std::move(*display), fps, cap, showCursor, std::nullopt)
+        ? DisplaySwitchResult::Applied : DisplaySwitchResult::Failed;
+}
+
 bool Session::switchDisplay(Display display, std::optional<int> fps, std::optional<int> cap,
                             std::optional<bool> showCursor,
                             std::optional<std::string> expectedDisplayId) {
     std::lock_guard lock(negotiation_);
+    return switchDisplayLocked(std::move(display), fps, cap, showCursor, expectedDisplayId);
+}
+
+bool Session::switchDisplayLocked(Display display, std::optional<int> fps, std::optional<int> cap,
+                                  std::optional<bool> showCursor,
+                                  const std::optional<std::string>& expectedDisplayId) {
     if (closed_.load(std::memory_order_acquire) || !rateConfigured_) return false;
     if (expectedDisplayId && display_.id != *expectedDisplayId && display_.id != display.id) return true;
     VideoPipeline* vp = nullptr;

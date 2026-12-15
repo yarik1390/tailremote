@@ -29,6 +29,22 @@ inline H264Profile h264ProfileFromLevelId(std::string_view profileLevelId) {
     return H264Profile::Baseline;
 }
 
+struct EncoderTuning {
+    unsigned minQP;
+    int gopFrames;
+};
+
+// Let NVENC retain finer text edges on full-size H.264 desktop streams.
+// Fewer periodic keyframes offset the larger frames. Explicit recovery
+// requests still force an immediate keyframe. Leave the rate limits alone.
+inline constexpr EncoderTuning encoderTuning(bool nvenc, bool hevc, int width, int height,
+                                             int fps, int bitrate) {
+    if (hevc) return {20, std::min(7200, fps * 240)};
+    if (nvenc && std::min(width, height) >= 900 && fps >= 60 && bitrate >= 3000000)
+        return {17, fps * 8};
+    return {20, fps * 4};
+}
+
 struct EncoderMetrics {
     double latencyP95Ms = 0.0;
     double avgFrameMs = 0.0;

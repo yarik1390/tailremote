@@ -1,0 +1,395 @@
+"""Headless regressions for Stream panel transitions. Local mock pages only."""
+from playwright.sync_api import sync_playwright
+
+from quality_browser import CHROME, FIXTURE, WEB
+
+# Wraps the quality_browser host mock with a second display, a held display
+# switch and per-session stats that can be held independently.
+TRANSITIONS = """
+const baseFetch = window.fetch;
+const createDataChannel = RTCPeerConnection.prototype.createDataChannel;
+RTCPeerConnection.prototype.createDataChannel = function(label, ...args) {
+  const ch = createDataChannel.call(this, label, ...args);
+  if (label === 'input') window.control = ch;
+  return ch;
+};
+const jsonResponse = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
+window.held = [];
+window.lastRevision = 0;
+window.late = [];
+window.missingVideo = false;
+function applyQualityRequest(action, request) {
+  const rev = request.qualityRevision;
+  if (rev != null && rev <= window.lastRevision) return;
+  if (rev != null) window.lastRevision = rev;
+  applied.push([action, request.maxBitrateMbps]);
+}
+window.applied = [];
+window.holdDisplaySwitch = false;
+window.heldStatsSession = null;
+window.statsRequests = [];
+window.mediaRequests = 0;
+const readStats = RTCPeerConnection.prototype.getStats;
+RTCPeerConnection.prototype.getStats = function(...args) {
+  mediaRequests++;
+  if (window.missingVideo) return Promise.resolve(new Map());
+  if (window.frozenVideo && window.lastReport) {
+    const report = new Map(lastReport);
+    for (const [id, r] of report) {
+      if (r.type === 'inbound-rtp' && r.kind === 'video')
+        report.set(id, {...r, timestamp:r.timestamp + 1000, framesPerSecond:0});
+      if (r.type === 'candidate-pair')
+        report.set(id, {...r, currentRoundTripTime:0.073});
+    }
+    return Promise.resolve(window.lastReport = report);
+  }
+  if (window.staleVideo && window.lastReport) return Promise.resolve(window.lastReport);
+  return readStats.apply(this, args).then(report => (window.lastReport = report));
+};
+window.releaseHeld = () => { held.splice(0).forEach(release => release()); };
+const waitForRelease = () => new Promise(resolve => held.push(resolve));
+window.fetch = async (input, init = {}) => {
+  const path = new URL(input, location.href).pathname;
+  if (path === '/api/offer') {
+    const reply = await (await baseFetch(input, init)).json();
+    window.lastRevision = 0;
+    return jsonResponse({...reply, qualityRevisions: !window.legacy});
+  }
+  if (path === '/api/status') {
+    const response = await baseFetch(input, init);
+    const status = await response.json();
+    if (window.removedPrimary) status.displays = [];
+    status.displays.push({id:'two', name:'Side', width:1920, height:1080, pixelWidth:1920,
+      pixelHeight:1080, primary:false, refreshRate:60, isVirtual:false});
+    return jsonResponse(status);
+  }
+  if (/^\\/api\\/sessions\\/[^/]+\\/display$/.test(path)) {
+    if (window.holdDisplaySwitch) await waitForRelease();
+    if (window.failDisplay) throw new DOMException('Timed out', 'TimeoutError');
+    applyQualityRequest('display', JSON.parse(init.body));
+    return jsonResponse({});
+  }
+  if (path.endsWith('/stream')) {
+    const request = JSON.parse(init.body);
+    if (window.delayOnce && request.maxBitrateMbps === 35) {
+      window.delayOnce = false;
+      return new Promise((resolve, reject) => {
+        window.late.push(() => {
+          applyQualityRequest('stream', request);
+          resolve(jsonResponse({}));
+        });
+        init.signal?.addEventListener('abort', () => {
+          window.expiredWrite = true;
+          reject(new DOMException('Cancelled', 'AbortError'));
+        });
+      });
+    }
+    if (window.timeoutOnce && request.maxBitrateMbps === 35) {
+      window.timeoutOnce = false;
+      window.hasDeadline = init.signal instanceof AbortSignal;
+      if (window.lostResponse) throw new TypeError('Connection reset');
+      throw new DOMException('Timed out', 'TimeoutError');
+    }
+    const response = await baseFetch(input, init);
+    if (response.ok) applyQualityRequest('stream', request);
+    return response;
+  }
+  const stats = path.match(/^\\/api\\/sessions\\/([^/]+)\\/stats$/);
+  if (stats) {
+    statsRequests.push(stats[1]);
+    window.statsDeadline = init.signal instanceof AbortSignal;
+    if (window.heldStatsSession === stats[1]) await waitForRelease();
+    return jsonResponse({encoderImplementation:'encoder-' + stats[1], networkPath:'direct'});
+  }
+  return baseFetch(input, init);
+};
+"""
+
+
+def open_viewer(browser, legacy=False):
+    context = browser.new_context(viewport=dict(width=1440, height=900))
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+
+    def route(request):
+        from urllib.parse import urlparse
+        url = urlparse(request.request.url)
+        path = (WEB / url.path.lstrip('/')).resolve()
+        if url.netloc != 'viewer.test' or not path.is_relative_to(WEB):
+            return request.abort()
+        if path == WEB or url.path.startswith('/display/'):
+            path = WEB / 'index.html'
+        if not path.is_file():
+            return request.fulfill(status=404)
+        options = {'content_type': 'text/javascript'} if path.suffix == '.js' else {}
+        request.fulfill(path=path, **options)
+
+    context.route('**/*', route)
+    page.add_init_script(FIXTURE + '\n' + TRANSITIONS + ('\nwindow.legacy = true;' if legacy else ''))
+    page.goto('https://viewer.test/')
+    page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+    return context, page, errors
+
+
+def click(page, selector):
+    page.locator(selector).first.evaluate('element => element.click()')
+
+
+def manual_bitrate_during_display_request(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        page.evaluate('holdDisplaySwitch = true')
+        click(page, '#displayButton')
+        click(page, '#panel >> text=Side')
+        page.wait_for_function('document.querySelector("#displayButton").textContent.includes("Side")')
+
+        page.wait_for_function('held.length === 1')
+        click(page, '#qualityButton')
+        page.select_option('#qualityAdapt', 'off')
+        page.select_option('#qualityCap', '20')
+        page.evaluate('releaseHeld()')
+
+        page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 20')
+        page.wait_for_function('applied.some(([action]) => action === "display")')
+        assert page.evaluate('applied.at(-1)') == ['stream', 20], page.evaluate('applied')
+        assert page.input_value('#qualityCap') == '20'
+        assert page.input_value('#qualityAdapt') == 'off'
+        assert page.evaluate('changes.at(-1).maxBitrateMbps') == 20
+        assert page.evaluate('offers.length') == 1, 'compatible display change opened a new offer'
+        assert not errors, errors
+        print('PASS: manual bitrate edit survives a held compatible display request')
+    finally:
+        context.close()
+
+
+def new_session_details_ignore_old_stats(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        click(page, '#qualityButton')
+        page.evaluate('heldStatsSession = hostPeer && "local-1"')
+        page.locator('#panel summary').click()
+        page.wait_for_function('held.length > 0 && statsRequests.includes("local-1")')
+
+        page.select_option('#qualitySize', '720')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        try:
+            page.wait_for_function(
+                'document.querySelector("#panel .readings dd").textContent.includes("encoder-local-2")',
+                timeout=5000)
+        except Exception:
+            print(page.inner_text('#panel .readings'), page.evaluate('[offers.length, statsRequests]'), errors)
+            raise
+        assert page.evaluate('held.length') >= 1, 'old stats request was released too early'
+
+        page.evaluate('releaseHeld()')
+        page.wait_for_timeout(1500)
+        assert 'encoder-local-2' in page.inner_text('#panel .readings')
+        assert 'encoder-local-1' not in page.inner_text('#panel .readings')
+        assert not errors, errors
+        print('PASS: new session details do not wait for an old stats request')
+    finally:
+        context.close()
+
+
+def late_stream_update(browser, expire=True):
+    context, page, errors = open_viewer(browser)
+    try:
+        # Simulate a host that finishes processing after the client timed out.
+        page.evaluate("""expire => {
+          Object.defineProperty(AbortSignal, 'timeout', {value:undefined});
+          const timeout = window.setTimeout;
+          if (expire) window.setTimeout = (cb, ms, ...args) => timeout(cb, ms === 6000 ? 300 : ms, ...args);
+          window.delayOnce = true;
+        }""", expire)
+        click(page, '#qualityButton')
+        page.wait_for_function('late.length === 1', timeout=7000)
+        if expire:
+            page.wait_for_function('window.expiredWrite', timeout=1200)
+        page.select_option('#qualityAdapt', 'off')
+        page.select_option('#qualityCap', '12')
+        page.wait_for_function('applied.at(-1)?.[1] === 12', timeout=1500)
+        assert page.evaluate('Boolean(window.expiredWrite)') == expire
+        page.evaluate('late.shift()()')
+        page.wait_for_timeout(100)
+        assert page.evaluate('applied.at(-1)') == ['stream', 12]
+        assert page.evaluate('offers.length === 1 && lastRevision >= 2')
+        assert '12 Mbps' in page.inner_text('#qualityReport')
+        assert not errors, errors
+        when = 'after a timeout' if expire else 'before the prior response'
+        print(f'PASS: a manual edit applies {when} and survives a late host write')
+    finally:
+        context.close()
+
+
+def legacy_timeout_pauses_until_manual_edit(browser, lost_response=False):
+    context, page, errors = open_viewer(browser, legacy=True)
+    try:
+        page.evaluate('lost => { window.timeoutOnce = true; window.lostResponse = lost; }', lost_response)
+        click(page, '#qualityButton')
+        page.wait_for_function('qualityReport.textContent.includes("Adaptation paused")', timeout=6500)
+        assert page.evaluate('offers.length === 1')
+        page.select_option('#qualityCap', '16')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[1].maxBitrateMbps === 16 && lastRevision === 0')
+        assert not errors, errors
+        failure = 'lost response' if lost_response else 'timeout'
+        print(f'PASS: a legacy {failure} waits for an edit before reconnecting')
+    finally:
+        context.close()
+
+
+def old_display_failure_during_reconnect(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        page.evaluate('holdDisplaySwitch = true')
+        click(page, '#displayButton')
+        click(page, '#panel >> text=Side')
+        page.wait_for_function('held.length === 1')
+        click(page, '#qualityButton')
+        page.select_option('#qualitySize', '720')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        page.evaluate('window.failDisplay = true; releaseHeld()')
+        page.wait_for_timeout(600)
+        assert page.evaluate('offers.length === 2 && hostPeer.connectionState === "connected"')
+        assert not errors, errors
+        print('PASS: a retired display request cannot disconnect its replacement')
+    finally:
+        context.close()
+
+
+def expired_receiver_sample(browser, stale=False):
+    context, page, errors = open_viewer(browser)
+    try:
+        click(page, '#qualityButton')
+        click(page, '#panelContent .segmented button:last-child')
+        page.wait_for_function('qualityReport.textContent.includes("640×360") && statsHudText.textContent.includes("640×360")')
+        page.evaluate('stale => { staleVideo = stale; missingVideo = !stale; }', stale)
+        page.wait_for_function('!qualityReport.textContent.includes("640×360") && !statsHudText.textContent.includes("640×360")',
+                               timeout=4800)
+        page.wait_for_timeout(1200)
+        assert page.evaluate('!qualityReport.textContent.includes("640×360") && !statsHudText.textContent.includes("640×360")')
+        page.evaluate('staleVideo = missingVideo = false')
+        page.wait_for_function('qualityReport.textContent.includes("640×360") && statsHudText.textContent.includes("640×360")')
+        assert page.evaluate('offers.length === 1')
+        assert not errors, errors
+        failure = 'stale' if stale else 'missing'
+        print(f'PASS: {failure} video reports expire and return without reconnecting')
+    finally:
+        context.close()
+
+
+def frozen_decoder(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        click(page, '#qualityButton')
+        click(page, '#panelContent .segmented button:last-child')
+        page.locator('#panel summary').click()
+        page.wait_for_function('qualityReport.textContent.includes("640×360") && statsHudText.textContent.includes("640×360")')
+        page.evaluate('window.frozenVideo = true')
+        page.wait_for_function('!qualityReport.textContent.includes("Live ") && !statsHudText.textContent.includes("640×360")',
+                               timeout=5100)
+        assert '73 ms RTT' in page.inner_text('#panel .readings')
+        page.evaluate('window.frozenVideo = false')
+        page.wait_for_function('qualityReport.textContent.includes("Live 640×360")')
+        assert page.evaluate('offers.length === 1')
+        assert not errors, errors
+        print('PASS: frozen decoder clears live video but retains current network statistics')
+    finally:
+        context.close()
+
+
+def display_removed_with_stream_panel_open(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        click(page, '#qualityButton')
+        page.evaluate("""() => {
+          localStorage.setItem('tailremote.display.two', JSON.stringify({
+            profile:'custom', fpsLimit:30, bitrate:12, resolution:1440, adaptive:false,
+          }));
+          window.removedPrimary = true;
+          control.dispatchEvent(new MessageEvent('message', {data:'display-configuration-changed'}));
+        }""")
+        page.wait_for_function('applied.some(([action]) => action === "display")')
+        assert page.input_value('#qualityCap') == '12'
+        assert page.input_value('#qualityRate') == '30'
+        assert page.input_value('#qualityAdapt') == 'off'
+        page.select_option('#qualityCap', '16')
+        page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 16')
+        assert page.evaluate('changes.at(-1).fps') == 30
+        assert page.input_value('#qualityAdapt') == 'off'
+        assert page.evaluate('offers.length === 1')
+        assert not errors, errors
+        print('PASS: an open Stream panel follows a host-initiated display change')
+    finally:
+        context.close()
+
+
+def clarity_survives_manual_settings(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        click(page, '#qualityButton')
+        page.select_option('#qualityProfile', 'clarity')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        assert page.input_value('#qualityAdapt') == 'keep'
+        page.select_option('#qualityCap', '16')
+        page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 16')
+        assert page.input_value('#qualityProfile') == 'custom'
+        assert page.input_value('#qualityAdapt') == 'keep'
+        page.reload()
+        page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+        click(page, '#qualityButton')
+        assert page.input_value('#qualityAdapt') == 'keep'
+        assert page.input_value('#qualityCap') == '16'
+        page.select_option('#qualityAdapt', 'on')
+        page.wait_for_function('changes.length > 0')
+        assert page.evaluate('offers.length === 1')
+        assert not errors, errors
+        print('PASS: Desktop Clarity preserves resolution across custom edits and reloads')
+    finally:
+        context.close()
+
+
+def shared_measurements_and_deadlines(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        page.evaluate('window.timeoutOnce = true')
+        click(page, '#qualityButton')
+        page.locator('#panel summary').click()
+        page.wait_for_function('document.querySelector("#qualityReport").textContent.includes("640×360")',
+                               timeout=4000)
+        page.wait_for_function('/[kM]bps/.test(document.querySelector("#qualityReport strong").textContent)')
+        assert f"Limits {page.evaluate('offers[0].fps')} fps" in page.inner_text('#qualityReport')
+        assert '640 × 360' in page.inner_text('#panel .readings')
+        # Opening Advanced should not create a second WebRTC polling loop.
+        page.evaluate('mediaRequests = 0')
+        page.wait_for_timeout(3300)
+        assert 2 <= page.evaluate('mediaRequests') <= 4, page.evaluate('mediaRequests')
+        page.wait_for_function('changes.some(c => c.maxBitrateMbps === 35)', timeout=7000)
+        assert page.evaluate('hasDeadline && statsDeadline && offers.length === 1')
+        assert not errors, errors
+        print('PASS: shared live measurements, bounded requests and recovery after a timeout')
+    finally:
+        context.close()
+
+
+if __name__ == '__main__':
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=CHROME, headless=True)
+        try:
+            manual_bitrate_during_display_request(browser)
+            new_session_details_ignore_old_stats(browser)
+            shared_measurements_and_deadlines(browser)
+            clarity_survives_manual_settings(browser)
+            display_removed_with_stream_panel_open(browser)
+            late_stream_update(browser)
+            late_stream_update(browser, expire=False)
+            legacy_timeout_pauses_until_manual_edit(browser)
+            legacy_timeout_pauses_until_manual_edit(browser, lost_response=True)
+            old_display_failure_during_reconnect(browser)
+            expired_receiver_sample(browser)
+            expired_receiver_sample(browser, stale=True)
+            frozen_decoder(browser)
+        finally:
+            browser.close()

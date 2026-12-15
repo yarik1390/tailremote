@@ -652,6 +652,7 @@ export function initSession({
       Object.assign(request, bounds);
       const answer = await api('/api/offer', 'POST', request);
       session.id = answer.sessionID;
+      if (answer.qualityRevisions === true) session.qualityRevision = 0;
       if (generation !== version) {
         retire(session);
         return;

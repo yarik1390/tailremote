@@ -216,7 +216,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
-                  .set("sdp", sdp);
+                  .set("sdp", sdp)
+                  .set("qualityRevisions", true);
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
@@ -247,6 +248,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             const auto bodyDoc = parseBody(r.body);
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             const auto body = bodyDoc.root();
+            QualityRevision revision;
+            if (!parseQualityRevision(body, revision)) return replyError(res, "Invalid qualityRevision", 400);
             std::optional<int> fps, cap;
             std::optional<bool> showCursor;
             std::string parseErr;
@@ -268,15 +271,18 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 if (n != 50 && n != 75 && n != 100) return replyError(res, "Invalid capture scale", 400);
                 scale = static_cast<int>(n);
             }
-            if (!session->updateStream(fps, cap, showCursor, &parseErr, scale)) return replyError(res, parseErr, 400);
+            if (!session->updateStream(fps, cap, showCursor, &parseErr, scale, revision))
+                return replyError(res, parseErr, 400);
             return replyEmpty(res);
         }
         if (r.method == "POST" && r.path.ends_with("/display")) {
-            if (session->expired()) return replyError(res, "Session closed", 404);
             const auto bodyDoc = parseBody(r.body);
             if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             const auto body = bodyDoc.root();
             if (!body.isObject()) return replyError(res, "Expected a display switch object", 400);
+            QualityRevision revision;
+            if (!parseQualityRevision(body, revision)) return replyError(res, "Invalid qualityRevision", 400);
+            if (session->expired()) return replyError(res, "Session closed", 404);
             std::string displayID;
             if (body["displayId"].isString()) displayID = body.str("displayId");
             else if (body["displayID"].isString()) displayID = body.str("displayID");
@@ -297,11 +303,20 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             if (body["showCursor"].isBool()) showCursor = body.boolean("showCursor");
             auto outputs = available();
             auto d = std::find_if(outputs.begin(), outputs.end(), [&](const auto& disp) { return disp.id == displayID; });
-            if (d == outputs.end()) return replyError(res, "Display unavailable", 404);
-            const Display targetDisplay = *d;
-            if (!session->switchDisplay(targetDisplay, fps, cap, showCursor)) {
-                return replyError(res, session->expired() ? "Session closed" : "Could not switch display",
-                                  session->expired() ? 404 : 500);
+            std::optional<Display> targetDisplay;
+            if (d != outputs.end()) targetDisplay = std::move(*d);
+            using DisplaySwitchResult = Session::DisplaySwitchResult;
+            switch (session->requestDisplaySwitch(std::move(targetDisplay), fps, cap, showCursor, revision)) {
+            case DisplaySwitchResult::Ignored:
+                return replyEmpty(res);
+            case DisplaySwitchResult::Unavailable:
+                return replyError(res, "Display unavailable", 404);
+            case DisplaySwitchResult::Failed: {
+                const bool expired = session->expired();
+                return replyError(res, expired ? "Session closed" : "Could not switch display", expired ? 404 : 500);
+            }
+            case DisplaySwitchResult::Applied:
+                break;
             }
             {
                 std::lock_guard lock(mutex);

@@ -184,6 +184,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         // Only the native local management API needs host diagnostics and sharing secrets.
         const bool management = hostLocal && !viewer;
         auto outputs = available();
+        // SetupAPI enumerates adapters. Only the local management panel uses it.
+        if (management) payload.set("virtualDisplayDriverInstalled", vdd::isDriverInstalled());
         std::lock_guard lock(mutex);
         payload.set("name", deviceName())
                .set("platform", "windows")
@@ -210,8 +212,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
         payload.set("displayModes", physicalModes)
-               .set("virtualDisplays", physicalModes)
-               .set("virtualDisplayDriverInstalled", vdd::isDriverInstalled());
+               .set("virtualDisplays", physicalModes);
         payload.addObj("update").set("current", updater::currentVersion()).set("state", "idle");
         if (management) {
             const bool installed = serviceInstalled();

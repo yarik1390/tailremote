@@ -1,9 +1,14 @@
-import { initialBudget, bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
-import { api } from './api.js';
+import { initialBudget, nextQualityRevision, bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
+import { api, isNetworkError } from './api.js';
 import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
+
+export function formatBitrate(mbps) {
+  if (!Number.isFinite(mbps) || mbps < 0) return '';
+  return mbps < 1 ? Math.round(mbps * 1000) + ' kbps' : mbps.toFixed(1) + ' Mbps';
+}
 
 export function formatNetworkPath(path) {
   if (!path) return '';
@@ -28,12 +33,15 @@ function segmentedField(parent, label, choices, selected, onChange) {
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', label);
   const buttons = [];
+  function select(value) {
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.value === value));
+  }
   for (const [value, title] of choices) {
     const button = el('button', title);
     button.type = 'button';
-    button.setAttribute('aria-pressed', String(value === selected));
+    button.value = value;
     button.onclick = () => {
-      for (const item of buttons) item.setAttribute('aria-pressed', String(item === button));
+      select(value);
       onChange(value);
     };
     buttons.push(button);
@@ -41,7 +49,8 @@ function segmentedField(parent, label, choices, selected, onChange) {
   }
   row.append(el('span', label), group);
   parent.append(row);
-  return row;
+  select(selected);
+  return select;
 }
 
 function selectField(parent, label, choices, selected, onChange) {
@@ -88,8 +97,7 @@ export function installPanels({
 }) {
   const content = $('panelContent');
   let activeTrigger = null;
-  let statTimer = null;
-  let streamUpdates = Promise.resolve();
+  let streamStats = null;
   let disposeModes = () => {};
   let syncQualityUi = null;
   let syncOpenDisplayPanel = null;
@@ -167,7 +175,7 @@ export function installPanels({
       return false;
     }
     if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'false');
-    clearInterval(statTimer);
+    streamStats = null;
     input.releaseAll();
     disposeModes();
     syncQualityUi = null;
@@ -186,7 +194,7 @@ export function installPanels({
     disposeModes();
     syncQualityUi = null;
     syncOpenDisplayPanel = null;
-    clearInterval(statTimer);
+    streamStats = null;
     if (activeTrigger) {
       activeTrigger.setAttribute('aria-expanded', 'false');
       activeTrigger = null;
@@ -478,32 +486,44 @@ export function installPanels({
     if (getHost()?.adaptiveScale) payload.captureScale = mode.scale;
     const generation = governor;
     const valid = () => session === getCurrent() && prefs === getPrefs() && generation === governor;
-    session.qualityPending = true;
-    const pending = streamUpdates.then(async () => {
+    // A versioned manual edit can supersede an in-flight stream write now.
+    // Keep legacy requests serial and always wait for the display to change.
+    const previous = manual && session.qualityRevision != null ? null : session.qualityPending;
+    const pending = (previous || Promise.resolve()).then(async () => {
+      while (valid() && session.switching) await session.switching;
       if (!valid()) return;
+      if (session.qualityUncertain) {
+        if (manual) connect();
+        return;
+      }
+      payload.qualityRevision = nextQualityRevision(session);
       try {
-        await api('/api/sessions/' + encodeURIComponent(session.id) + '/stream', 'POST', payload);
+        await api('/api/sessions/' + encodeURIComponent(session.id) + '/stream', 'POST', payload, 6000);
         if (!valid()) return;
         session.scaled = payload.captureScale < 100;
         lastMode = mode;
         retryAt = failures = 0;
         syncQualityUi?.();
       } catch (error) {
+        // Aborting a fetch does not cancel the server's write. A legacy host
+        // cannot order late writes, so resume edits on a fresh session only.
+        if (isNetworkError(error) && session.qualityRevision == null)
+          session.qualityUncertain = true;
         if (!valid()) return;
         if (manual) { connect(); return; }
         // Only retry idempotent stream settings on transient failures. Recompute
         // from the latest sample so an old high cap cannot override new loss.
-        const transient = error instanceof TypeError || [408, 500, 502, 503, 504].includes(error.status);
-        if (transient && failures < 3) {
+        const transient = isNetworkError(error) || [408, 500, 502, 503, 504].includes(error.status);
+        if (transient && !session.qualityUncertain && failures < 3) {
           retryAt = performance.now() + 1000 * (2 ** failures);
           failures++;
         } else governor = null;
         syncQualityUi?.();
       }
     }).finally(() => {
-      if (streamUpdates === pending) session.qualityPending = false;
+      if (session.qualityPending === pending) session.qualityPending = null;
     });
-    streamUpdates = pending;
+    session.qualityPending = pending;
   }
 
   function sampleQuality(session, stats) {
@@ -552,10 +572,10 @@ export function installPanels({
 
   $('qualityButton').onclick = () => {
     if (!openPanel(t('toolbar.stream'), $('qualityButton'))) return;
-    const prefs = getPrefs();
+    let prefs = getPrefs();
     const custom = (change) => applyQuality({
       ...preset('custom'), bitrate: prefs.bitrate ?? 50, resolution: prefs.resolution,
-      adaptive: prefs.adaptive, fpsLimit: prefs.fpsLimit, ...change,
+      adaptive: prefs.adaptive, keepResolution: prefs.keepResolution, fpsLimit: prefs.fpsLimit, ...change,
     });
     function field(key, label, options, onChange) {
       const row = selectField(content, label, options, '', onChange);
@@ -575,30 +595,35 @@ export function installPanels({
     cap.add(automatic, 0);
     const size = field('qualitySize', 'Resolution', [[0, 'Viewer limit'],
       ...[720, 1080, 1440, 2160].map(n => [n, n + 'p'])], v => custom({ resolution: Number(v) }));
-    const adaptive = field('qualityAdapt', 'Adapt quality',
-      [['on', t('panel.on')], ['off', t('panel.off')]], v => custom({ adaptive: v === 'on' }));
+    const adaptation = [['on', t('panel.on')], ['off', t('panel.off')]];
+    if (getHost()?.adaptiveScale) adaptation.splice(1, 0, ['keep', 'Keep resolution']);
+    const adaptive = field('qualityAdapt', 'Adapt quality', adaptation,
+      v => custom({ adaptive: v !== 'off', keepResolution: v === 'keep' }));
     const report = el('p', '', 'sub');
     report.id = 'qualityReport';
+    const live = el('strong', 'Waiting for media…');
+    const limits = el('span');
+    report.append(live, limits);
     content.append(report);
     syncQualityUi = () => {
       profile.value = prefs.profile;
       rate.value = prefs.fpsLimit;
       cap.value = prefs.bitrate ?? '';
       size.value = prefs.resolution;
-      adaptive.value = prefs.adaptive ? 'on' : 'off';
+      adaptive.value = !prefs.adaptive ? 'off' : prefs.keepResolution && getHost()?.adaptiveScale ? 'keep' : 'on';
       const current = owner === getCurrent() && settings === prefs;
       const mode = current ? lastMode : { ...streamMode(prefs), maxBitrateMbps: initialBudget(prefs) };
-      report.textContent = [
+      limits.textContent = [
         'Limits ' + mode.fps + ' fps',
         mode.maxBitrateMbps && mode.maxBitrateMbps + ' Mbps',
         getHost()?.adaptiveScale && mode.scale < 100 && mode.scale + '% size',
-        current && lastHint != null && lastHint + ' ms buffer target',
+        current && lastHint != null && 'Buffer ' + lastHint + ' ms',
         current && !governor && 'Adaptation paused',
         current && governor && failures > 0 && 'Retrying quality settings',
       ].filter(Boolean).join(' · ');
     };
     syncQualityUi();
-    segmentedField(
+    const selectHud = segmentedField(
       content,
       t('panel.statsHud'),
       [
@@ -725,7 +750,7 @@ export function installPanels({
         content.append(wolSection);
       }
     }
-    let previousSession, previousSender, previousReceiver, sampling;
+    let previousSession, previousSender, previousReceiver;
     let lastNetworkPath = '';
     let lastRttText = '';
     let lastMbpsText = '';
@@ -734,12 +759,6 @@ export function installPanels({
       relayFixRow.hidden = !lastNetworkPath.startsWith('relay:');
     };
     const join = (...values) => values.filter(Boolean).join(' · ');
-    const isVisible = (session) =>
-      document.visibilityState === 'visible' &&
-      session === getCurrent() &&
-      panel.open &&
-      details.open &&
-      details.isConnected;
 
     function mediaReadout(record, implementation, efficient, timeKey, frameKey, previous) {
       const count = record[frameKey] - (previous?.[frameKey] ?? 0);
@@ -752,9 +771,8 @@ export function installPanels({
         count > 0 && seconds >= 0 && `${((seconds * 1000) / count).toFixed(1)} ms/f`,
       );
     }
-    async function readSender(session) {
-      const record = await api('/api/sessions/' + encodeURIComponent(session.id) + '/stats');
-      if (!isVisible(session)) return;
+    function readSender(record) {
+      if (!details.open) return;
       sender.textContent =
         mediaReadout(
           record,
@@ -768,21 +786,18 @@ export function installPanels({
       renderNetwork();
       previousSender = record;
     }
-    async function readReceiver(session) {
-      const report = await session.pc.getStats();
-      if (session !== getCurrent() || !panel.open || !details.isConnected) return;
-      const inbound = [...report.values()].find(
-        (r) => r.type === 'inbound-rtp' && r.kind === 'video',
+    function readReceiver(inbound, codecStats, pair, fps, mbps, stalled) {
+      const measured = join(
+        inbound.frameWidth && inbound.frameHeight && inbound.frameWidth + '×' + inbound.frameHeight,
+        fps !== null && fps + ' fps',
+        formatBitrate(mbps),
       );
-      if (!inbound) return;
-      const codec = report.get(inbound.codecId)?.mimeType?.split('/')[1];
+      live.textContent = !stalled && measured ? 'Live ' + measured : 'Waiting for media…';
+      const codec = codecStats?.mimeType?.split('/')[1];
       if (codec && getPrefs()?.codec === 'auto')
         codecSelect.options[0].text = t('panel.automaticCodec', { codec });
       if (!details.open) return;
-      const pair = report.get(report.get(inbound.transportId)?.selectedCandidatePairId);
-      const dt = previousReceiver ? (inbound.timestamp - previousReceiver.timestamp) / 1000 : 0;
-      const bits = (inbound.bytesReceived - previousReceiver?.bytesReceived) * 8;
-      receiver.textContent = join(
+      receiver.textContent = stalled ? 'Waiting for video…' : join(
         codec,
         mediaReadout(
           inbound,
@@ -797,37 +812,41 @@ export function installPanels({
       lastRttText = Number.isFinite(pair?.currentRoundTripTime)
         ? `${Math.round(pair.currentRoundTripTime * 1000)} ms RTT`
         : '';
-      lastMbpsText = dt > 0 && bits >= 0 ? (bits / 1e6 / dt).toFixed(1) + ' Mbps' : '';
+      lastMbpsText = formatBitrate(mbps);
       renderNetwork();
       previousReceiver = inbound;
     }
-    async function sample() {
-      const session = getCurrent();
-      if (sampling || !session?.id || !isVisible(session)) return;
-      if (session !== previousSession) {
+    // The HUD samples even when hidden. Share its report and only request
+    // extra host readings while Advanced is expanded.
+    streamStats = {
+      get detailed() { return details.open; },
+      reset(session) {
+        const next = getPrefs();
+        if (!next || (previousSession === session && prefs === next)) return;
+        // A host display notification can replace preferences without
+        // replacing the connection or closing this panel.
+        prefs = next;
+        selectHud(prefs.hud ? 'on' : 'off');
+        codecSelect.value = prefs.codec;
         previousSession = session;
-        previousReceiver = previousSender = null;
-        lastNetworkPath = lastRttText = lastMbpsText = '';
-      }
-      sampling = true;
-      const results = await Promise.allSettled([readSender(session), readReceiver(session)]);
-      if (isVisible(session)) {
-        for (const [i, result] of results.entries()) {
-          if (result.status === 'rejected')
-            [sender, receiver][i].textContent = result.reason?.message || String(result.reason);
-        }
-      }
-      sampling = false;
-    }
-    details.ontoggle = () => {
-      clearInterval(statTimer);
-      if (!details.open) return;
-      sample();
-      statTimer = setInterval(sample, 1000);
+        previousSender = null;
+        lastNetworkPath = '';
+        sender.textContent = 'Waiting for media…';
+        this.clearMedia();
+        syncQualityUi?.();
+      },
+      clearMedia() {
+        previousReceiver = null;
+        lastRttText = lastMbpsText = '';
+        receiver.textContent = live.textContent = 'Waiting for media…';
+        if (prefs.codec === 'auto') codecSelect.options[0].text = t('panel.automatic');
+        renderNetwork();
+      },
+      readSender,
+      readReceiver,
+      senderError(error) { sender.textContent = error.message || String(error); },
     };
-    const current = getCurrent();
-    if (current) readReceiver(current).catch((error) => (receiver.textContent = error.message));
   };
 
-  return { closePanel, refreshUpdate, setDataSaver, sampleQuality };
+  return { closePanel, refreshUpdate, setDataSaver, sampleQuality, get streamStats() { return streamStats; } };
 }

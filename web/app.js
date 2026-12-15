@@ -1,5 +1,5 @@
-import { preset, restoreQuality, streamLimits, initialBudget } from './quality.js';
-import { api } from './api.js';
+import { preset, restoreQuality, streamLimits, initialBudget, nextQualityRevision } from './quality.js';
+import { api, isNetworkError } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
@@ -48,22 +48,23 @@ function measureViewerHz() {
     };
     const fallback = setTimeout(() => finish(60), 400);
     const deltas = [];
-    let last = 0;
+    const frames = window.__trFrames || [];
+    delete window.__trFrames;
     const step = (now) => {
       if (done) return;
-      if (last) deltas.push(now - last);
-      last = now;
-      if (deltas.length < 14) {
+      if (now > (frames.at(-1) ?? -1)) frames.push(now);
+      if (frames.length < 15) {
         requestAnimationFrame(step);
         return;
       }
+      for (let i = 1; i < frames.length; ++i) deltas.push(frames[i] - frames[i-1]);
       clearTimeout(fallback);
       deltas.sort((a, b) => a - b);
       const median = deltas[Math.floor(deltas.length / 2)];
       const hz = median > 0 ? 1000 / median : 60;
       finish(hz >= 110 ? 120 : hz >= 82 ? 90 : 60);
     };
-    requestAnimationFrame(step);
+    step();
   });
 }
 
@@ -121,10 +122,17 @@ function startViewer() {
     return streamLimits(p, availableFps(), level);
   }
 
-  // Selection already awaits this promise before choosing the initial rate.
+  // Overlap refresh measurement with setup. Only fast displays need the result.
   const viewerHzReady = measureViewerHz().then((hz) => { viewerHz = hz; });
 
-  const prefKey = () => 'tailremote.display.' + display.id;
+  const prefKey = (target = display) => 'tailremote.display.' + target.id;
+  function readPrefs(target) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(prefKey(target)) || '{}');
+      if (saved && typeof saved === 'object') return saved;
+    } catch {}
+    return {};
+  }
   function save() {
     if (!display || !prefs) return;
     try {
@@ -330,8 +338,6 @@ function startViewer() {
 
   async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
     if (!isSelectionCurrent(generation)) return;
-    await viewerHzReady;
-    if (!isSelectionCurrent(generation)) return;
     if (next.isVirtual && matchViewer && !phoneViewer) {
       const isWin = host.platform === 'windows';
       const target = viewerMatchTarget(host.platform);
@@ -347,19 +353,25 @@ function startViewer() {
       }
     }
     if (!isSelectionCurrent(generation)) return;
+    // Sample in parallel with a virtual mode change. At 60 fps or less a
+    // faster viewer cannot affect the offer. Re-read settings after any wait
+    // in case this display was edited in another tab.
+    let saved = readPrefs(next);
+    let quality = restoreQuality(saved, phoneViewer, host);
+    if (quality.fpsLimit > 60 && (next.isVirtual || Number(next.refreshRate) >= 82)) {
+      await viewerHzReady;
+      if (!isSelectionCurrent(generation)) return;
+      saved = readPrefs(next);
+      quality = restoreQuality(saved, phoneViewer, host);
+    }
     const prevSession = current;
     const prevCodec = prefs?.codec;
     const prevResolution = prefs?.resolution;
     const prevPortrait = display && display.pixelHeight > display.pixelWidth;
     display = next;
     syncCursorBaked();
-    let saved = {};
-    try {
-      const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
-      if (parsed && typeof parsed === 'object') saved = parsed;
-    } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
-    Object.assign(prefs, restoreQuality(saved, phoneViewer, host));
+    Object.assign(prefs, quality);
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
@@ -378,6 +390,7 @@ function startViewer() {
     refreshTouchMode();
     refreshSound();
     resetWeakNetworkDetector();
+    panels?.streamStats?.reset(null);
     refreshHud();
     if (
       prevSession?.id &&
@@ -387,23 +400,31 @@ function startViewer() {
       prevCodec === prefs.codec &&
       prevResolution === prefs.resolution &&
       prevPortrait === (display.pixelHeight > display.pixelWidth) &&
-      !prevSession.qualityPending && !prevSession.scaled &&
+      !prevSession.qualityPending && !prevSession.qualityUncertain && !prevSession.scaled &&
       !(prefs.audio && !prevSession.audio)
     ) {
       try {
         while (prevSession.switching) {
           await prevSession.switching;
           if (!isSelectionCurrent(generation) || current !== prevSession) return;
+          if (prevSession.qualityUncertain) {
+            stopSession();
+            return connect();
+          }
         }
         const mode = streamMode(prefs);
         const switchReq = api('/api/sessions/' + encodeURIComponent(prevSession.id) + '/display', 'POST', {
           displayId: display.id,
+          qualityRevision: nextQualityRevision(prevSession),
           fps: mode.fps,
           maxBitrateMbps: initialBudget(prefs),
           updateBitrate: true,
           showCursor: touchViewer && prefs.touch === 'touch',
+        }, 8000);
+        prevSession.switching = switchReq.catch((error) => {
+          if (isNetworkError(error) && prevSession.qualityRevision == null)
+            prevSession.qualityUncertain = true;
         });
-        prevSession.switching = switchReq.catch(() => {});
         try {
           await switchReq;
         } finally {
@@ -415,7 +436,7 @@ function startViewer() {
         prevSession.sendRaw?.('request-keyframe');
         return;
       } catch {
-        if (!isSelectionCurrent(generation)) return;
+        if (!isSelectionCurrent(generation) || current !== prevSession) return;
       }
     }
     stopSession();
