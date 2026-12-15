@@ -62,6 +62,17 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($fixture, $zip)
     $digest = 'sha256:' + (Get-FileHash $zip).Hash.ToLowerInvariant()
     Assert-Refused 'Unexpected release layout'
+    [IO.File]::WriteAllText((Join-Path $package 'trusted-peers.txt'), '')
+    [IO.File]::Delete((Join-Path $fixture 'outside.txt'))
+    foreach ($extra in 'extra.dll','Web/extra.ps1','Web/unknown.js.gz') {
+        $zip = Join-Path $root ([guid]::NewGuid().ToString('N') + '.zip')
+        $entry = Join-Path $package $extra
+        [IO.File]::WriteAllText($entry, 'unexpected')
+        [IO.Compression.ZipFile]::CreateFromDirectory($fixture, $zip)
+        $digest = 'sha256:' + (Get-FileHash $zip).Hash.ToLowerInvariant()
+        Assert-Refused 'Unexpected release layout'
+        [IO.File]::Delete($entry)
+    }
     $zip = $valid
     $digest = 'sha256:' + (Get-FileHash $zip).Hash.ToLowerInvariant()
     & $script -Stage

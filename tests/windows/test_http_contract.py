@@ -1,7 +1,9 @@
 """Raw TCP tests of production Windows routes; no HTTP client/server library.
 """
 import concurrent.futures
+import gzip
 import hashlib
+import re
 import json
 import os
 import queue
@@ -242,12 +244,82 @@ class HTTPContract(unittest.TestCase):
             r = self.request(path); self.assertEqual(r[0], 200); self.assertEqual(r[2], self.index)
             self.assertEqual(r[1]['content-type'], 'text/html; charset=utf-8')
             self.assertEqual(r[1]['x-frame-options'], 'DENY'); self.assertEqual(r[1]['x-content-type-options'], 'nosniff')
-        for file, mime in [('app.js', 'text/javascript'), ('style.css','text/css'), ('image.webp','image/webp'), ('icon.png','image/png'), ('icon.svg','image/svg+xml'), ('app.webmanifest','application/octet-stream')]:
+        for file, mime in [('app.js', 'text/javascript'), ('style.css','text/css'), ('image.webp','image/webp'), ('icon.png','image/png'), ('icon.svg','image/svg+xml'), ('app.webmanifest','application/manifest+json')]:
             with self.subTest(file=file):
                 r = self.request('/'+file); self.assertEqual(r[0], 200); self.assertEqual(r[1]['content-type'], mime)
                 self.assertEqual(r[2], ('fixture:'+file).encode()); head=self.request('/'+file, 'HEAD'); self.assertEqual(head[0],200); self.assertEqual(head[2], b''); self.assertEqual(int(head[1]['content-length']),len(r[2]))
         for p in ['/../private.txt', '/%2e%2e/private.txt', '/sub/file.js', '/missing.js']:
             self.assertEqual(self.request(p)[0], 404)
+    def test_viewer_policy(self):
+        (self.web/'index.html').write_bytes(b'<html><script>window.ready=true;</script></html>')
+        p, token = self.enable()
+        seen = set()
+        for port, path, authorized in [(self.port,'/',True), (self.port,'/display/one',True),
+                                       (p,'/',False), (p,'/?token='+token,True)]:
+            status, h, body = self.request(path,port=port)
+            self.assertEqual(status,200)
+            self.assertEqual(h['cache-control'],'no-store')
+            self.assertEqual(h['referrer-policy'],'no-referrer')
+            policy = h['content-security-policy']
+            for rule in ("default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'",
+                         "form-action 'none'", "connect-src 'self'"):
+                self.assertIn(rule,policy)
+            nonce = re.search(r"script-src 'self' 'nonce-([0-9a-f]{32})';",policy).group(1)
+            self.assertNotIn(nonce,seen)
+            seen.add(nonce)
+            self.assertIn(f'<script nonce="{nonce}">'.encode(),body)
+            self.assertEqual(b'window.__trInitialStatus=' in body,authorized)
+            self.assertFalse(token.encode() in body, 'Direct credential in viewer HTML')
+            for key in (b'"sessions":', b'"lan":', b'"direct":', b'"lastServiceChildExitCode":'):
+                self.assertFalse(key in body, 'Management data in viewer HTML')
+        local = json.loads(self.request('/api/status')[2])
+        self.assertTrue(local['direct']['token'] == token)
+        self.assertIn('sessions',local)
+        direct = json.loads(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=p)[2])
+        self.assertIn('displays',direct)
+        self.assertFalse({'direct','lan','sessions','wakeablePeers'} & direct.keys())
+        self.assertEqual(self.request('/api/status')[1]['cache-control'],'no-store')
+        self.assertEqual(self.request('/api/status',port=p)[1]['referrer-policy'],'no-referrer')
+
+    def test_static_revalidation(self):
+        for extra in ('notes.txt','private.json','other.html','unexpected.dll'):
+            (self.web/extra).write_bytes(b'local-only')
+            self.assertEqual(self.request('/'+extra)[0],404)
+        for name in ('app.js','style.css'):
+            _, headers, data = self.request('/'+name)
+            self.assertEqual(headers['cache-control'],'private, no-cache')
+            self.assertEqual(headers['vary'],'Accept-Encoding')
+            self.assertEqual(headers['cross-origin-resource-policy'],'same-origin')
+            self.assertEqual(self.request('/'+name+'?token=fixture')[1]['cache-control'],'no-store')
+            validator = {'If-None-Match':headers['etag']}
+            status, h, body = self.request('/'+name,headers=validator)
+            self.assertEqual((status,body),(304,b''))
+            self.assertNotIn('content-length',h)
+            self.assertEqual(h['etag'],headers['etag'])
+            (self.web/name).write_bytes(b'x'*len(data))
+            status, h, body = self.request('/'+name,headers=validator)
+            self.assertEqual((status,body),(200,b'x'*len(data)))
+            self.assertNotEqual(h['etag'],headers['etag'])
+            self.assertEqual(self.request('/api/status', headers=validator)[0],200)
+
+    def test_static_compression(self):
+        data = b'/* fixture */\n'*200
+        (self.web/'app.js').write_bytes(data)
+        sidecar = 'app.js.'+hashlib.sha256(data).hexdigest()+'.gz'
+        (self.web/sidecar).write_bytes(gzip.compress(data))
+        self.assertEqual(self.request('/'+sidecar)[0],404)
+        for encoding in ('br, GZip, deflate', 'gzip;q=1.0', 'gzip;q=0.5'):
+            s,h,b = self.request('/app.js',headers={'Accept-Encoding':encoding})
+            self.assertEqual((s,h.get('content-encoding')),(200,'gzip'))
+            self.assertEqual(gzip.decompress(b),data)
+            self.assertLess(len(b),len(data))
+        for encoding in ('', 'br', 'gzip;q=0', 'gzip; q=0.00', 'gzip;q=bogus'):
+            _,h,b = self.request('/app.js',headers={'Accept-Encoding':encoding})
+            self.assertNotIn('content-encoding',h)
+            self.assertEqual(b,data)
+        (self.web/'app.js').write_bytes(b'changed')
+        self.assertEqual(self.request('/app.js',headers={'Accept-Encoding':'gzip'})[2],b'changed')
+
     def test_loopback_security(self):
         for h in [{'Tailscale-Funnel-Request':'true'}, {'Host':'unknown.test'}, {'X-Forwarded-For':'100.64.0.9'}, {'Host':'unknown.test','X-Forwarded-For':'100.64.0.9'}]:
             self.assertEqual(self.request(headers=h)[0], 403)

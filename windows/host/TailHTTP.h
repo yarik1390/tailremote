@@ -81,7 +81,7 @@ private:
     struct Route { std::string method, path; Handler handler; StreamHandler stream; };
     int bind(const char*, int);
     void serve(SOCKET, std::string, int);
-    bool staticFile(const std::string&, Response&) const;
+    bool staticFile(const Request&, Response&) const;
     std::wstring root;
     std::vector<Route> routes;
     PreRoute pre;

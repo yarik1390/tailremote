@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Preview 2.1.0-adaptive.3 · 15 December 2026 · Windows x64
+Preview 2.1.0-adaptive.4 · 15 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -15,6 +15,13 @@ This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/ta
 The allowlist is an extra device restriction. An approved peer can control the desktop without another password or click. **LAN / VPN mode is separate** and uses a bearer token outside this allowlist. It starts off each time. Use it only on an isolated trusted network or encrypted VPN. Never share its token or QR code. This fork skips automatic Windows firewall allowances, launch at login and upstream update checks. Windows may still show its own firewall prompt. Keep any necessary inbound rules scoped to the program and trusted peers. Check for security updates manually as described below.
 
 Use Quit from the tray to stop access. Closing the panel can leave the host running. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
+
+## What changed in Preview 4
+
+- The Windows portable build sends compressed scripts and styles when the browser accepts gzip. Browsers can reuse those files after checking them with the host. Viewer HTML and API responses remain uncached. Keep the matching Web folder with the executable.
+- The viewer page uses a fresh script nonce and restricts resources to the host and local media. It disables camera, microphone, location and display capture requests from the page. Receiving remote audio, clipboard controls and fullscreen remain available. Direct mode still uses HTTP and requires a trusted network or encrypted VPN.
+- The viewer HTML omits local sharing tokens, LAN interface lists and other sessions' diagnostics. The local management API retains those details. Authorized tailnet viewers still get the Wake-on-LAN choices. Review who can use this feature when adding trusted viewers.
+- A temporary network or server error during automatic quality adjustment triggers up to three retries on active video, after at least 1, 2 and 4 seconds. The viewer recomputes the requested limits each time. Permission errors pause adaptation immediately. Manual changes reset the controller.
 
 ## Choosing a profile
 
@@ -44,7 +51,7 @@ The browser buffer hint tracks jitter and loss independently. Browsers can ignor
 
 In PowerShell, from the extracted portable folder, run `.\Update-Adaptive.ps1` to check for a newer [Adaptive release](https://github.com/yarik1390/tailremote/releases). The checker contacts GitHub only when you run it. It includes Adaptive previews. It ignores drafts and unrelated tags. If you have an earlier preview without the script, download a newer portable ZIP manually and copy your private trusted-peers.txt into the new folder.
 
-Use `.\Update-Adaptive.ps1 -Stage` to download a newer build into a separate folder next to this one. It verifies the SHA-256 digest from GitHub, checks the package layout and version, and copies your local trusted-peers.txt. The check relies on the security of the GitHub account. The executable is unsigned. Review the release notes and viewer list before switching. Quit the old host from the tray, then launch the new copy. Keep the old folder for rollback. Neither command starts a host, stops a service or overwrites the current build.
+Use `.\Update-Adaptive.ps1 -Stage` to download a newer build into a separate folder next to this one. It verifies the SHA-256 digest from GitHub, rejects unexpected file types or duplicate paths, checks the version, and copies your local trusted-peers.txt. The check relies on the security of the GitHub account. The executable is unsigned. Review the release notes and viewer list before switching. Quit the old host from the tray, then launch the new copy. Keep the old folder for rollback. Neither command starts a host, stops a service or overwrites the current build.
 
 ### Bringing upstream changes into the fork
 
@@ -70,7 +77,7 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.3 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.1.0-adaptive.4 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/quality.test.mjs
@@ -79,4 +86,4 @@ python tests/quality_browser.py
 .\tests\update_adaptive.ps1
 ```
 
-The browser test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.3`. For future releases increment the last number in both the build and packaging commands. Publish the generated ZIP and checksum on the tested commit with a matching tag such as `adaptive-2.1.0.3`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The browser test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.4`. For future releases increment the last number in both the build and packaging commands. Publish the generated ZIP and checksum on the tested commit with a matching tag such as `adaptive-2.1.0.4`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

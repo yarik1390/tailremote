@@ -53,10 +53,22 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($file)
 try {
     $total = 0
+    $seen = @{}
+    $files = @('TailRemote.exe','tailremote.com','Update-Adaptive.ps1','Source.zip','trusted-peers.txt',
+               'BUILD.txt','ADAPTIVE.md','LICENSE','THIRD_PARTY_LICENSES.md')
+    $asset = '^Web/[a-zA-Z0-9_-]+(?:\.(?:js|css)(?:\.[0-9a-f]{64}\.gz)?|\.(?:png|svg|webp|webmanifest))\z'
     foreach ($entry in $archive.Entries) {
         $total += $entry.Length
-        if ($entry.FullName.Replace('\','/') -cnotmatch '^TailRemote-Adaptive/(Web/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$' -or
-            $total -gt 128MB) { throw 'Unexpected release layout or size.' }
+        $path = $entry.FullName.Replace('\','/')
+        if (!$path.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
+            throw 'Unexpected release layout.'
+        }
+        $relative = $path.Substring($prefix.Length + 1)
+        if (($files -cnotcontains $relative -and $relative -cne 'Web/index.html' -and $relative -cnotmatch $asset) -or
+            $seen.ContainsKey($relative) -or $seen.Count -ge 256 -or $total -gt 128MB) {
+            throw 'Unexpected release layout or size.'
+        }
+        $seen[$relative] = $true
     }
     [IO.Compression.ZipFileExtensions]::ExtractToDirectory($archive, $staging)
 } finally {

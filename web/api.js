@@ -24,7 +24,9 @@ export async function api(path, method = 'GET', body) {
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    throw new Error(localizeUnexpectedResponse(response.status));
+    const error = new Error(localizeUnexpectedResponse(response.status));
+    error.status = response.status;
+    throw error;
   }
   if (!response.ok) {
     const error = new Error(localizeError(data.error, data.code, response.status));

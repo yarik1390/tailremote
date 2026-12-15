@@ -457,7 +457,9 @@ export function installPanels({
   }
 
   let governor, owner, settings, lastMode, lastHint;
+  let retryAt = 0, failures = 0;
   function resetQuality(session, prefs) {
+    retryAt = failures = 0;
     owner = session;
     settings = prefs;
     governor = createGovernor();
@@ -484,11 +486,19 @@ export function installPanels({
         if (!valid()) return;
         session.scaled = payload.captureScale < 100;
         lastMode = mode;
+        retryAt = failures = 0;
         syncQualityUi?.();
-      } catch {
+      } catch (error) {
         if (!valid()) return;
-        if (manual) connect();
-        else governor = null; // Avoid retry storms on an incompatible host.
+        if (manual) { connect(); return; }
+        // Only retry idempotent stream settings on transient failures. Recompute
+        // from the latest sample so an old high cap cannot override new loss.
+        const transient = error instanceof TypeError || [408, 500, 502, 503, 504].includes(error.status);
+        if (transient && failures < 3) {
+          retryAt = performance.now() + 1000 * (2 ** failures);
+          failures++;
+        } else governor = null;
+        syncQualityUi?.();
       }
     }).finally(() => {
       if (streamUpdates === pending) session.qualityPending = false;
@@ -517,7 +527,8 @@ export function installPanels({
     if (!prefs.adaptive) return;
     const next = streamMode(prefs, result.level);
     if (result.probing) next.maxBitrateMbps = initialBudget(prefs);
-    if (next.fps !== lastMode.fps || next.maxBitrateMbps !== lastMode.maxBitrateMbps ||
+    if (performance.now() < retryAt) return;
+    if (failures || next.fps !== lastMode.fps || next.maxBitrateMbps !== lastMode.maxBitrateMbps ||
         (getHost()?.adaptiveScale && next.scale !== lastMode.scale)) updateLiveStream(next, false);
   }
 
@@ -583,6 +594,7 @@ export function installPanels({
         getHost()?.adaptiveScale && mode.scale < 100 && mode.scale + '% size',
         current && lastHint != null && lastHint + ' ms buffer target',
         current && !governor && 'Adaptation paused',
+        current && governor && failures > 0 && 'Retrying quality settings',
       ].filter(Boolean).join(' · ');
     };
     syncQualityUi();

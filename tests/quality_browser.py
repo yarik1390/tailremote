@@ -12,6 +12,8 @@ const realFetch = window.fetch;
 const json = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
 window.offers = [];
 window.changes = [];
+window.attempts = [];
+window.wakes = [];
 // Keep the real WebRTC session and replace only the measurements during impairment.
 const rawStats = RTCPeerConnection.prototype.getStats;
 let seq = 0;
@@ -28,11 +30,21 @@ window.fetch = async (input, init={}) => {
   if (path === '/api/status') return json({
     name:'Loopback', platform:'windows', adaptiveScale:true, maxVideoMbps:100, codecs:['H264'],
     screenRecording:true, accessibility:true, language:'en',
+    wakeablePeers:[{name:'Offline fixture',mac:'02:00:00:00:00:01',broadcast:'192.0.2.255'}],
     displays:[{id:'one',name:'Desktop',width:3840,height:2160,pixelWidth:3840,pixelHeight:2160,
       primary:true,refreshRate:120,isVirtual:false}]
   });
   const body = init.body ? JSON.parse(init.body) : {};
-  if (path.endsWith('/stream')) changes.push(body);
+  if (path === '/api/wake') wakes.push(body);
+  if (path.endsWith('/stream')) {
+    attempts.push({time:performance.now(),...body});
+    if (window.failOnce && body.maxBitrateMbps === 35) {
+      window.failOnce = false;
+      return new Response('{"error":"unavailable"}', {status:503});
+    }
+    if (window.refused) return new Response('{"error":"denied"}', {status:403});
+    changes.push(body);
+  }
   if (path !== '/api/offer') return json({});
   offers.push(body);
   window.hostPeer?.close();
@@ -77,6 +89,8 @@ def check(browser, phone):
         req.fulfill(path=path, **({'content_type':'text/javascript'} if path.suffix=='.js' else {}))
     context.route('**/*', route)
     page.add_init_script(FIXTURE)
+    if not phone:
+        page.add_init_script('window.failOnce = true')
     page.goto('https://viewer.test/')
     try:
         page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
@@ -91,6 +105,10 @@ def check(browser, phone):
         if not phone:
             page.wait_for_function('changes.some(c => c.maxBitrateMbps === 35)', timeout=9000)
             assert page.input_value('#qualityCap') == '35'
+            assert page.evaluate('attempts.length===2 && attempts[1].time-attempts[0].time >= 950')
+            assert page.evaluate('offers.length === 1')
+        page.locator('.wolBtn').evaluate('button => button.click()')
+        assert page.evaluate('wakes.length===1 && wakes[0].broadcast==="192.0.2.255"')
         page.select_option('#qualityCap', '13')
         page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 13')
         page.select_option('#qualityRate', '30')
@@ -115,6 +133,12 @@ def check(browser, phone):
             page.select_option('#qualityAdapt','off')
             page.wait_for_function('changes.at(-1)?.captureScale === 100')
             assert page.evaluate('changes.at(-1).maxBitrateMbps === 16')
+        else:
+            page.evaluate("window.refused = window.impaired = true")
+            page.wait_for_function("document.querySelector('#qualityReport').textContent.includes('Adaptation paused')")
+            page.wait_for_timeout(2300)
+            assert page.evaluate('attempts.length===1 && offers.length===1')
+            page.evaluate("window.refused = window.impaired = false")
         page.select_option('#qualityProfile','saver')
         page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
         assert page.evaluate('offers[1].maxBitrateMbps === 3 && offers[1].fps === 30')

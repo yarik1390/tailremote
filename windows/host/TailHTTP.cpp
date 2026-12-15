@@ -1,6 +1,7 @@
 #include "TailHTTP.h"
 #include "WinFs.h"
 #include <ws2tcpip.h>
+#include <bcrypt.h>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -246,7 +247,10 @@ bool respond(SOCKET s, Response& res, bool head, bool close) {
     if (!hasCacheControl) res.set_header("Cache-Control", "no-store");
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_header("X-Frame-Options", "DENY");
-    res.set_header("Content-Length", std::to_string(res.provider ? res.fileSize : res.body.size()));
+    res.set_header("Referrer-Policy", "no-referrer");
+    res.set_header("Cross-Origin-Resource-Policy", "same-origin");
+    if (res.status != 304)
+        res.set_header("Content-Length", std::to_string(res.provider ? res.fileSize : res.body.size()));
     if (close) res.set_header("Connection", "close");
     std::string out = "HTTP/1.1 " + std::to_string(res.status) + " \r\n";
     for (const auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
@@ -396,7 +400,71 @@ bool Response::file(const std::wstring& path, std::string type) {
 void Server::mount(const std::wstring& path) {
     root = fs::canonicalPath(path);
 }
-bool Server::staticFile(const std::string& path, Response& res) const {
+namespace {
+bool acceptsGzip(View list) {
+    while (!list.empty()) {
+        auto item = take(list, ',');
+        if (lower(trim(take(item, ';'))) != "gzip") continue;
+        auto params = lower(trim(item));
+        if (params.empty()) return true;
+        if (!params.starts_with("q=")) return false;
+        View q = View(params).substr(2);
+        if (q == "1") return true;
+        if (q.size() < 3 || q.size() > 5 || q[1] != '.') return false;
+        auto fraction = q.substr(2);
+        if (fraction.find_first_not_of("0123456789") != View::npos) return false;
+        bool zero = fraction.find_first_not_of('0') == View::npos;
+        return (q[0] == '1' && zero) || (q[0] == '0' && !zero);
+    }
+    return false;
+}
+
+// Only scripts and styles use validators. Bind packaged gzip variants to
+// the exact source bytes so editing the portable Web folder invalidates them.
+bool viewerAsset(const Request& req, Response& res, const std::wstring& file,
+                 const std::wstring& root, const std::string& type) {
+    HANDLE raw = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) return false;
+    std::shared_ptr<void> handle(raw, CloseHandle);
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(raw, &size) || size.QuadPart <= 0 || size.QuadPart > 1024 * 1024) return false;
+    std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD got = 0;
+    if (!ReadFile(raw, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) || got != bytes.size())
+        return false;
+    UCHAR hash[32];
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                   reinterpret_cast<PUCHAR>(bytes.data()), got, hash, sizeof(hash)) != 0) return false;
+    constexpr char hex[] = "0123456789abcdef";
+    std::string digest;
+    digest.reserve(64);
+    for (auto byte : hash) {
+        digest += hex[byte >> 4];
+        digest += hex[byte & 15];
+    }
+    const auto tag = "W/\"" + digest + "\"";
+    res.set_header("Cache-Control", "private, no-cache");
+    res.set_header("Vary", "Accept-Encoding");
+    res.set_header("ETag", tag);
+    if (req.get_header_value("If-None-Match") == tag) {
+        res.status = 304;
+        return true;
+    }
+    if (acceptsGzip(req.get_header_value("Accept-Encoding"))) {
+        auto gz = fs::canonicalPath(file + L"." + std::wstring(digest.begin(), digest.end()) + L".gz");
+        if (!gz.empty() && fs::isPathWithinRoot(gz, root) && fs::isRegularFile(gz) && res.file(gz, type)) {
+            res.set_header("Content-Encoding", "gzip");
+            return true;
+        }
+    }
+    res.set_content(std::move(bytes), type);
+    return true;
+}
+} // namespace
+
+bool Server::staticFile(const Request& req, Response& res) const {
+    const auto& path = req.path;
     if (root.empty()) return false;
     View rest(path);
     rest.remove_prefix(1);
@@ -425,8 +493,14 @@ bool Server::staticFile(const std::string& path, Response& res) const {
     }
     static const Fields types{{".html","text/html"},{".js","text/javascript"},{".css","text/css"},
                               {".webp","image/webp"},{".png","image/png"},{".svg","image/svg+xml"}};
-    auto it = types.find(lower(ext));
-    return res.file(file, it == types.end() ? "application/octet-stream" : it->second);
+    ext = lower(ext);
+    // HTML must use the protected index route. Only viewer assets are public.
+    if (ext == ".webmanifest") return res.file(file, "application/manifest+json");
+    auto it = types.find(ext);
+    if (it == types.end() || ext == ".html") return false;
+    if ((ext == ".js" || ext == ".css") && !req.has_param("token") &&
+        !res.headers.contains("Set-Cookie") && viewerAsset(req, res, file, root, it->second)) return true;
+    return res.file(file, it->second);
 }
 
 void Server::serve(SOCKET s, std::string peer, int port) {
@@ -457,7 +531,7 @@ void Server::serve(SOCKET s, std::string peer, int port) {
                 return r.method == method && match(r.path, req);
             });
             if (route == routes.end()) {
-                if (method != "GET" || !staticFile(req.path, res)) res.status = 404;
+                if (method != "GET" || !staticFile(req, res)) res.status = 404;
             } else if (route->stream) route->stream(req, res, read);
             else {
                 bool ok = (method == "GET");

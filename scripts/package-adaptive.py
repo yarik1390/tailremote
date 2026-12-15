@@ -1,5 +1,6 @@
 """Package a clean, committed Windows x64 build. Never bundle local settings."""
 import argparse
+import gzip
 import hashlib
 import io
 from pathlib import Path
@@ -11,7 +12,7 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("build", type=Path, help="Release directory from windows/build.ps1")
 parser.add_argument("output", type=Path)
-parser.add_argument("version", help="e.g. 2.1.0.3")
+parser.add_argument("version", help="e.g. 2.1.0.4")
 args = parser.parse_args()
 match = re.fullmatch(r"(\d+\.\d+\.\d+)\.(\d+)", args.version)
 if not match:
@@ -46,6 +47,11 @@ with zipfile.ZipFile(io.BytesIO(source)) as archive:
             if data != (root / relative).read_bytes():
                 parser.error(f"Stale web file {relative}")
             files[target] = data
+            if target.endswith((".js", ".css")):
+                compressed = gzip.compress(data, compresslevel=9, mtime=0)
+                if len(compressed) < len(data):
+                    digest = hashlib.sha256(data).hexdigest()
+                    files[f"{target}.{digest}.gz"] = compressed
 
 for name in ("LICENSE", "THIRD_PARTY_LICENSES.md", "ADAPTIVE.md"):
     files[name] = (root / name).read_bytes()

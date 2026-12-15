@@ -202,10 +202,12 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         reply(res, doc);
     });
-    auto buildStatusDoc = [&, isDirect](const Req& r) {
+    auto buildStatusDoc = [&, isDirect](const Req& r, bool viewer = false) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         const bool hostLocal = !isDirect && local(r);
+        // Only the native local management API needs host diagnostics and sharing secrets.
+        const bool management = hostLocal && !viewer;
         auto outputs = available();
         std::lock_guard lock(mutex);
         payload.set("name", deviceName())
@@ -232,58 +234,63 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                .set("refreshRate", d.refreshRate).set("primary", d.primary).set("isVirtual", false)
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
-        payload.set("connections", static_cast<uint64_t>(sessions.size()))
-               .set("networkError", net.error)
-               .set("launchAtLogin", launchAtLogin())
-               .set("remoteUnlock", serviceInstalled())
-               .set("displayModes", physicalModes)
+        payload.set("displayModes", physicalModes)
                .set("virtualDisplays", physicalModes)
                .set("virtualDisplayDriverInstalled", vdd::isDriverInstalled());
-        auto sessArr = payload.addArr("sessions");
-        for (const auto& [sid, active] : sessions) {
-            auto d = active.session->diagnostics();
-            if (!d.error.empty()) {
-                lastSessionError = d.error;
-                lastSessionErrorAtMs = GetTickCount64();
-            } else if (d.connectedAtMs > lastSessionErrorAtMs) {
-                lastSessionError.clear();
-            }
-            auto item = sessArr.pushObj();
-            item.set("id", sid)
-                .set("direct", active.direct)
-                .set("connectionState", d.connectionState)
-                .set("iceState", d.iceState)
-                .set("width", d.width)
-                .set("height", d.height)
-                .set("fps", d.fps)
-                .set("framesEncoded", d.framesEncoded);
-            if (!d.encoder.empty()) item.set("encoder", d.encoder);
-            if (!d.capture.empty()) item.set("capture", d.capture);
-            if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);
-            if (!active.direct) {
-                for (const auto& peer : net.peers) {
-                    if (std::find(peer.ips.begin(), peer.ips.end(), active.owner) != peer.ips.end()) {
-                        if (!peer.id.empty()) item.set("peerId", peer.id);
-                        if (!peer.curAddr.empty()) item.set("networkPath", "direct");
-                        else if (!peer.relay.empty()) item.set("networkPath", "relay:" + peer.relay);
-                        break;
+        writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
+        if (management) {
+            const bool installed = serviceInstalled();
+            payload.set("connections", static_cast<uint64_t>(sessions.size()))
+                   .set("networkError", net.error)
+                   .set("launchAtLogin", launchAtLogin())
+                   .set("remoteUnlock", installed);
+            auto sessArr = payload.addArr("sessions");
+            for (const auto& [sid, active] : sessions) {
+                auto d = active.session->diagnostics();
+                if (!d.error.empty()) {
+                    lastSessionError = d.error;
+                    lastSessionErrorAtMs = GetTickCount64();
+                } else if (d.connectedAtMs > lastSessionErrorAtMs) {
+                    lastSessionError.clear();
+                }
+                auto item = sessArr.pushObj();
+                item.set("id", sid)
+                    .set("direct", active.direct)
+                    .set("connectionState", d.connectionState)
+                    .set("iceState", d.iceState)
+                    .set("width", d.width)
+                    .set("height", d.height)
+                    .set("fps", d.fps)
+                    .set("framesEncoded", d.framesEncoded);
+                if (!d.encoder.empty()) item.set("encoder", d.encoder);
+                if (!d.capture.empty()) item.set("capture", d.capture);
+                if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);
+                if (!active.direct) {
+                    for (const auto& peer : net.peers) {
+                        if (std::find(peer.ips.begin(), peer.ips.end(), active.owner) != peer.ips.end()) {
+                            if (!peer.id.empty()) item.set("peerId", peer.id);
+                            if (!peer.curAddr.empty()) item.set("networkPath", "direct");
+                            else if (!peer.relay.empty()) item.set("networkPath", "relay:" + peer.relay);
+                            break;
+                        }
                     }
                 }
             }
+            if (!lastSessionError.empty()) {
+                payload.set("lastSessionError", lastSessionError);
+            }
+            if (installed) {
+                auto childExit = lastServiceChildExit();
+                if (childExit.hasExitCode) payload.set("lastServiceChildExitCode", static_cast<uint64_t>(childExit.exitCode));
+                if (!childExit.at.empty()) payload.set("lastServiceChildExitAt", childExit.at);
+            }
+            writeDirectStatus(payload.addObj("direct"), directCfg, directError, true);
+            payload.set("skippedUpdateVersion", skippedUpdateVersion());
         }
-        if (!lastSessionError.empty()) {
-            payload.set("lastSessionError", lastSessionError);
-        }
-        if (serviceInstalled()) {
-            auto childExit = lastServiceChildExit();
-            if (childExit.hasExitCode) payload.set("lastServiceChildExitCode", static_cast<uint64_t>(childExit.exitCode));
-            if (!childExit.at.empty()) payload.set("lastServiceChildExitAt", childExit.at);
-        }
-        writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
-        writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
+        if (isDirect) return doc;
         const auto localLans = wol::activeLanInterfaces();
-        writeLanList(payload.addArr("lan"), localLans);
-        if (!isDirect && !localLans.empty()) {
+        if (management) writeLanList(payload.addArr("lan"), localLans);
+        if (!localLans.empty()) {
             auto cached = wol::loadCachedPeers();
             if (!cached.empty()) {
                 struct WakeableRow {
@@ -328,9 +335,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                     }
                 }
             }
-        }
-        if (hostLocal) {
-            payload.set("skippedUpdateVersion", skippedUpdateVersion());
         }
         return doc;
     };
@@ -643,19 +647,28 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             { std::lock_guard lock(mutex); tok = directCfg.token; }
             allowInline = res.headers.contains("Set-Cookie") || isDirectCookieValid(r, tok);
         }
-        if (allowInline && r.method == "GET") {
-            std::string html = readSmallFile(fs::join(web, L"index.html"));
-            auto pos = html.find("<script");
-            if (!html.empty() && pos != std::string::npos) {
-                auto statusDoc = buildStatusDoc(r);
-                std::string safeJson = escapeInlineJson(statusDoc.dump());
-                html.insert(pos, "<script>window.__trInitialStatus=" + safeJson + ";</script>");
-                res.set_header("Cache-Control", "no-store");
-                res.set_content(std::move(html), "text/html; charset=utf-8");
-                return;
+        // Use fresh randomness for this response only, independent of any viewer token.
+        const auto nonce = generateDirectToken();
+        if (nonce.empty()) { res.status = 500; return; }
+        res.set_header("Content-Security-Policy",
+            "default-src 'none'; script-src 'self' 'nonce-" + nonce + "'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; "
+            "connect-src 'self'; manifest-src 'self'; base-uri 'none'; object-src 'none'; "
+            "frame-ancestors 'none'; form-action 'none'");
+        res.set_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=()");
+        res.set_header("Cache-Control", "no-store");
+        auto html = readSmallFile(fs::join(web, L"index.html"));
+        if (html.empty()) { res.status = 404; return; }
+        // Only the built-in bootstrap needs inline execution. Unauthenticated
+        // Direct viewers run it too, without receiving private host status.
+        if (const auto pos = html.find("<script>"); pos != std::string::npos) {
+            std::string start = "<script nonce=\"" + nonce + "\">";
+            if (allowInline && r.method == "GET") {
+                start += "window.__trInitialStatus=" + escapeInlineJson(buildStatusDoc(r, true).dump()) + ";\n";
             }
+            html.replace(pos, sizeof("<script>") - 1, start);
         }
-        if (!res.file(fs::join(web, L"index.html"), "text/html; charset=utf-8")) res.status = 404;
+        res.set_content(std::move(html), "text/html; charset=utf-8");
     };
     srv.Get("/", serveIndexHtml);
     srv.Get("/index.html", serveIndexHtml);
