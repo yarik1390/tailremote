@@ -518,7 +518,7 @@ void render(bool forceLayout) {
         needLayout = true;
     }
 
-    set(FooterVersion, L"v" + tv::i18n::toWide(tv::updater::currentVersion()));
+    set(FooterVersion, dialogs.updateCheckBusy ? L"Checking..." : L"v" + tv::i18n::toWide(tv::updater::currentVersion()));
     const bool nextFooterIcon = dialogs.updateApplyBusy || model.updateState != "idle";
     if (!c.initialized || nextFooterIcon != c.footerIcon) {
         c.footerIcon = nextFooterIcon;
@@ -591,24 +591,11 @@ void apply(Snapshot next) {
     }
     const bool tsWentOffline = !model.url.empty() && next.url.empty();
     const bool tsCameOnline = model.url.empty() && !next.url.empty();
-    if (next.reachable) {
-        if (next.updateState == "idle" && !dialogs.updateApplyBusy) {
-            dialogs.activeUpdateInfo.reset();
-        }
-        if (dialogs.updateApplyBusy && next.updateState == "idle") {
-            next.updateState = model.updateState;
-            next.updateProgress = model.updateProgress;
-            next.updateAvailable = model.updateAvailable;
-            next.updateCurrent = model.updateCurrent;
-        }
-        if (!next.updateAvailable.empty()) {
-            dialogs.activeUpdateCurrentVer = next.updateCurrent.empty() ? tv::updater::currentVersion() : next.updateCurrent;
-        }
-    } else if (dialogs.activeUpdateInfo && next.updateState == "idle" && !dialogs.updateApplyBusy) {
-        next.updateState = "available";
-        next.updateAvailable = dialogs.activeUpdateInfo->version;
-        next.updateCurrent = dialogs.activeUpdateCurrentVer;
-    }
+    // Host polling must not overwrite a panel-local download or offer.
+    next.updateState = model.updateState;
+    next.updateAvailable = model.updateAvailable;
+    next.updateProgress = model.updateProgress;
+    next.updateCurrent = tv::updater::currentVersion();
     hasFetched = true;
     model = std::move(next);
     render();

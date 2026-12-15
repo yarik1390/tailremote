@@ -252,58 +252,6 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
         return wide(err.empty() ? "host request failed" : err);
     return std::nullopt;
 }
-inline std::optional<tv::JsonDoc> fetchHostUpdateState() {
-    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
-                  WinHttpCloseHandle);
-    if (!http) return std::nullopt;
-    WinHttpSetTimeouts(http.get(), 1500, 1500, 1500, 3000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
-    if (!conn) return std::nullopt;
-    auto doc = request(conn.get(), L"/api/status");
-    if (!doc) return std::nullopt;
-    return doc;
-}
-inline std::optional<tv::JsonDoc> requestHostUpdateCheck(bool manual, bool &hostReachable) {
-    hostReachable = false;
-    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
-                  WinHttpCloseHandle);
-    if (!http) return std::nullopt;
-    WinHttpSetTimeouts(http.get(), 2000, 2000, 5000, 20000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
-    if (!conn) return std::nullopt;
-    auto body = tv::MutJsonDoc::object();
-    body.root().set("manual", manual);
-    std::string err;
-    auto doc = request(conn.get(), L"/api/update/check", body.dump(), &err);
-    if (!doc) {
-        if (err != "host unavailable") hostReachable = true;
-        return std::nullopt;
-    }
-    hostReachable = true;
-    return doc;
-}
-inline std::optional<tv::JsonDoc> startHostUpdateInstall(bool relaunchPanel, DWORD panelPid, bool &hostReachable) {
-    hostReachable = false;
-    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
-                  WinHttpCloseHandle);
-    if (!http) return std::nullopt;
-    WinHttpSetTimeouts(http.get(), 2000, 2000, 5000, 20000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
-    if (!conn) return std::nullopt;
-    auto body = tv::MutJsonDoc::object();
-    body.root()
-        .set("manual", true)
-        .set("relaunchPanel", relaunchPanel)
-        .set("panelPid", static_cast<uint64_t>(panelPid));
-    std::string err;
-    auto doc = request(conn.get(), L"/api/update/install", body.dump(), &err);
-    if (!doc) {
-        if (err != "host unavailable") hostReachable = true;
-        return std::nullopt;
-    }
-    hostReachable = true;
-    return doc;
-}
 struct DiscoverResult {
     std::vector<Peer> peers;
     bool complete = true;

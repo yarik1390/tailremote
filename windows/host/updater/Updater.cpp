@@ -1,515 +1,122 @@
 #include "Updater.h"
-#include "UpdaterInternal.h"
 #include "HttpClient.h"
-#include "WinFs.h"
-#include <windows.h>
 #include "Json.h"
+#include "WinFs.h"
 #include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <cwchar>
-#include <memory>
-#include <mutex>
+#include <array>
+#include <charconv>
 #include <optional>
-#include <thread>
 
 namespace tv::updater {
-namespace detail {
-
-std::wstring selfExecutablePath() {
-    wchar_t buf[MAX_PATH]{};
-    DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return n ? std::wstring(buf, buf + n) : std::wstring();
-}
-
-std::wstring selfExecutableDir() {
-    return fs::parentPath(selfExecutablePath());
-}
-
-std::string toLowerAscii(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-bool isValidSha256Hex(const std::string& s) {
-    if (s.size() != 64) return false;
-    for (unsigned char c : s) {
-        if (!std::isxdigit(c)) return false;
-    }
-    return true;
-}
-
-bool pathsEquivalent(const std::wstring& a, const std::wstring& b) {
-    if (a.empty() || b.empty()) return false;
-    if (fs::equivalent(a, b)) return true;
-    auto na = fs::stripTrailingSeparators(fs::normalize(a));
-    auto nb = fs::stripTrailingSeparators(fs::normalize(b));
-    return _wcsicmp(na.c_str(), nb.c_str()) == 0;
-}
-
-} // namespace detail
-
 namespace {
+constexpr wchar_t releases[] = L"https://api.github.com/repos/yarik1390/tailremote/releases?per_page=100";
+constexpr char downloads[] = "https://github.com/yarik1390/tailremote/releases/download/";
+using Version = std::array<unsigned, 4>;
 
-struct SemVer {
-    int major = 0, minor = 0, patch = 0;
-    std::string prerelease;
-    bool valid = false;
-};
-
-SemVer parseSemVer(std::string s) {
-    SemVer v;
-    if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
-    auto plus = s.find('+');
-    if (plus != std::string::npos) s.erase(plus);
-    auto dash = s.find('-');
-    if (dash != std::string::npos) {
-        v.prerelease = s.substr(dash + 1);
-        s.erase(dash);
+std::optional<Version> parse(std::string_view text, bool product) {
+    Version version{};
+    for (size_t i = 0; i < version.size(); ++i) {
+        const auto first = text.data();
+        if (text.empty()) return {};
+        auto [end, error] = std::from_chars(first, first + text.size(), version[i]);
+        if (error != std::errc{} || (end - first > 1 && *first == '0')) return {};
+        text.remove_prefix(end - first);
+        if (i == 3) break;
+        std::string_view sep = product && i == 2 ? "-adaptive." : ".";
+        if (!text.starts_with(sep)) return {};
+        text.remove_prefix(sep.size());
     }
-    int a = 0, b = 0, c = 0;
-    int count = std::sscanf(s.c_str(), "%d.%d.%d", &a, &b, &c);
-    if (count < 2) return v;
-    v.major = a;
-    v.minor = b;
-    v.patch = (count >= 3) ? c : 0;
-    v.valid = true;
-    return v;
+    if (!text.empty()) return {};
+    return version;
 }
 
-bool httpGetToString(const std::wstring& url, std::string& body, std::string& error,
-                     int connectTimeoutMs = 10000, int recvTimeoutMs = 15000) {
-    return tv::http::getString(url, body, error, L"TailRemote-Updater/1.0",
-                               L"Accept: application/json\r\nCache-Control: no-cache\r\n",
-                               2 * 1024 * 1024, connectTimeoutMs, recvTimeoutMs);
+// Prefer the Windows service installer only for an existing service installation.
+bool installedService() {
+    wchar_t exe[MAX_PATH]{}, pf[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const DWORD m = GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
+    return n && n < MAX_PATH && m && m < MAX_PATH &&
+           _wcsicmp(exe, fs::join(pf, L"TailRemote\\TailRemote.exe").c_str()) == 0;
 }
-
-std::wstring regReadString(HKEY root, const wchar_t* subkey, const wchar_t* valueName) {
-    DWORD size = 0;
-    if (RegGetValueW(root, subkey, valueName, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0)
-        return {};
-    std::wstring out(size / sizeof(wchar_t), L'\0');
-    if (RegGetValueW(root, subkey, valueName, RRF_RT_REG_SZ, nullptr, out.data(), &size) != ERROR_SUCCESS)
-        return {};
-    while (!out.empty() && out.back() == L'\0') out.pop_back();
-    return out;
-}
-
-std::string archKeyBase() {
-    return "windows-x64";
-}
-
 } // namespace
 
-std::string currentVersion() {
-    auto self = detail::selfExecutablePath();
-    if (!self.empty()) {
-        DWORD handle = 0;
-        DWORD size = GetFileVersionInfoSizeW(self.c_str(), &handle);
-        if (size > 0) {
-            std::vector<uint8_t> buf(size);
-            if (GetFileVersionInfoW(self.c_str(), 0, size, buf.data())) {
-                VS_FIXEDFILEINFO* fi = nullptr;
-                UINT len = 0;
-                if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) && fi) {
-                    int major = HIWORD(fi->dwFileVersionMS);
-                    int minor = LOWORD(fi->dwFileVersionMS);
-                    int patch = HIWORD(fi->dwFileVersionLS);
-                    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
-                }
-            }
-        }
+std::string currentVersion() { return TV_PRODUCT_VERSION; }
+
+CheckResult selectRelease(const std::string& body, const std::string& current, bool installed) {
+    CheckResult result;
+    result.currentVersion = current;
+    auto best = parse(current, true);
+    if (!best) {
+        result.error = "This build has no Adaptive preview version.";
+        return result;
     }
-    return "1.0.0";
-}
-
-bool isNewerVersion(const std::string& remote, const std::string& current) {
-    auto r = parseSemVer(remote);
-    auto c = parseSemVer(current);
-    if (!r.valid || !c.valid) return false;
-    if (r.major != c.major) return r.major > c.major;
-    if (r.minor != c.minor) return r.minor > c.minor;
-    if (r.patch != c.patch) return r.patch > c.patch;
-    // Stable release > prerelease for same numeric version
-    if (r.prerelease.empty() != c.prerelease.empty()) return r.prerelease.empty();
-    return r.prerelease > c.prerelease;
-}
-
-bool isInstalledBuild() {
-    auto dir = detail::selfExecutableDir();
-    if (dir.empty()) return false;
-    if (fs::exists(fs::join(dir, L"Uninstall.exe"))) return true;
-    for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
-        auto loc = regReadString(root, L"Software\\TailRemote", L"InstallLocation");
-        if (!loc.empty() && detail::pathsEquivalent(loc, dir)) return true;
-        auto uninst = regReadString(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TailRemote", L"InstallLocation");
-        if (!uninst.empty() && detail::pathsEquivalent(uninst, dir)) return true;
-    }
-    return false;
-}
-
-CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
-                            const std::string& skippedVersion,
-                            const std::wstring& manifestUrlOverride) {
-    CheckResult res;
-    res.currentVersion = currentVersion();
-    if (manifestUrlOverride.empty()) {
-        if (manual) res.error = "Run Update-Adaptive.ps1 in the portable folder to check github.com/yarik1390/tailremote/releases.";
-        return res;
-    }
-
-    std::string body, err;
-    const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
-    if (!httpGetToString(url, body, err)) {
-        res.error = err;
-        return res;
-    }
-
     auto doc = JsonDoc::parse(body);
-    auto j = doc.root();
-    if (!j.isObject()) {
-        res.error = "Invalid update manifest";
-        return res;
+    auto list = doc.root();
+    if (!list.isArray()) {
+        result.error = "Invalid GitHub release list.";
+        return result;
     }
-
-    auto platforms = j["platforms"];
-    if (!platforms.isObject()) {
-        res.error = "Manifest missing platforms section";
-        return res;
-    }
-
-    auto trimWS = [](std::string s) {
-        const auto first = s.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::string{};
-        return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
-    };
-    const std::string topVer = trimWS(j.str("version"));
-
-    const std::string baseKey = archKeyBase();
-    const std::string setupKey = baseKey + "-setup";
-    const bool installed = isInstalledBuild();
-
-    JsonVal plat;
-    bool chosenSetup = false;
-    if (installed && platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
-    } else if (platforms[baseKey].isObject()) {
-        plat = platforms[baseKey];
-        chosenSetup = false;
-    } else if (platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
-    } else {
-        if (topVer.empty()) {
-            res.error = "Invalid update manifest";
-            return res;
+    JsonVal selected;
+    std::string version;
+    bool malformed = false;
+    list.forEachArray([&](JsonVal release) {
+        if (!release["draft"].isBool() || !release["tag_name"].isString()) {
+            malformed = true;
+            return;
         }
-        res.ok = true;
-        return res;
-    }
-
-    std::string remoteVer = trimWS(plat.str("version"));
-    if (remoteVer.empty()) remoteVer = topVer;
-    if (remoteVer.empty()) {
-        res.error = "Invalid update manifest";
-        return res;
-    }
-
-    res.ok = true;
-    if (!isNewerVersion(remoteVer, res.currentVersion)) {
-        return res;
-    }
-    if (!manual && !skippedVersion.empty() && remoteVer == skippedVersion) {
-        return res;
-    }
-
-    std::vector<std::string> urls;
-    plat["urls"].forEachArray([&](JsonVal u) {
-        if (u.isString()) {
-            auto s = u.str();
-            if (!s.empty()) urls.push_back(std::move(s));
-        }
+        auto tag = release.str("tag_name");
+        if (release.boolean("draft") || !tag.starts_with("adaptive-")) return;
+        auto number = tag.substr(9);
+        auto candidate = parse(number, false);
+        if (!candidate || *candidate <= *best) return;
+        best = candidate;
+        selected = release;
+        version = number;
     });
-    std::string sha = plat.str("sha256");
-    if (urls.empty() || !detail::isValidSha256Hex(sha)) {
-        res.ok = false;
-        res.error = "Manifest platform entry is incomplete";
-        return res;
+    if (malformed) {
+        result.error = "Incomplete GitHub release metadata.";
+        return result;
+    }
+    if (version.empty()) {
+        result.ok = true;
+        return result;
     }
 
-    std::string notes;
-    if (auto i18nNotes = j["notesI18n"]; i18nNotes.isObject()) {
-        if (auto localized = i18nNotes[resolvedLang]; localized.isString())
-            notes = localized.str();
+    auto base = "TailRemote-Adaptive-" + version + "-win64";
+    JsonVal zip, setup;
+    unsigned zipCount = 0, setupCount = 0;
+    selected["assets"].forEachArray([&](JsonVal asset) {
+        const auto name = asset.str("name");
+        if (name == base + ".zip") { zip = asset; ++zipCount; }
+        if (name == base + "-Setup.exe") { setup = asset; ++setupCount; }
+    });
+    const bool useSetup = installed && setupCount;
+    auto asset = useSetup ? setup : zip;
+    const auto filename = base + (useSetup ? "-Setup.exe" : ".zip");
+    const auto url = downloads + selected.str("tag_name") + "/" + filename;
+    const auto digest = asset.str("digest");
+    if ((useSetup ? setupCount : zipCount) != 1 || asset.str("browser_download_url") != url ||
+        !digest.starts_with("sha256:") || digest.size() != 71 ||
+        digest.find_first_not_of("0123456789abcdef", 7) != std::string::npos) {
+        result.error = "Missing or unverifiable Windows download for Adaptive " + version + ".";
+        return result;
     }
-    if (notes.empty()) notes = j.str("notes");
-
-    res.updateAvailable = true;
-    res.info.version = std::move(remoteVer);
-    res.info.notes = std::move(notes);
-    res.info.urls = std::move(urls);
-    res.info.sha256 = detail::toLowerAscii(std::move(sha));
-    res.info.isSetup = chosenSetup;
-    return res;
+    version.replace(version.rfind('.'), 1, "-adaptive.");
+    result.info = {version, filename, url, digest.substr(7), useSetup};
+    result.ok = result.updateAvailable = true;
+    return result;
 }
 
-struct RemoteManager::Impl {
-    mutable std::mutex mutex;
-    StateCallback onStateChanged;
-    RemoteSnapshot state;
-    std::optional<UpdateInfo> lastAvailable;
-    bool checking = false;
-    ULONGLONG lastCheckedAtMs = 0;
-
-    Impl() {
-        state.current = currentVersion();
+CheckResult checkForUpdates() {
+    std::string body, error;
+    if (!http::getString(releases, body, error, L"TailRemote-Adaptive/1.0",
+                         L"Accept: application/vnd.github+json\r\nCache-Control: no-cache\r\n")) {
+        CheckResult result;
+        result.currentVersion = currentVersion();
+        result.error = "GitHub Releases: " + error;
+        if (error == "HTTP 403" || error == "HTTP 429") result.error += ". Try again later.";
+        return result;
     }
-
-    void notify(const RemoteSnapshot& snap, const StateCallback& cb) const {
-        if (cb) cb(snap);
-    }
-};
-
-RemoteManager::RemoteManager() : impl_(std::make_shared<Impl>()) {}
-RemoteManager::~RemoteManager() {
-    if (impl_) {
-        std::lock_guard lock(impl_->mutex);
-        impl_->onStateChanged = nullptr;
-    }
+    return selectRelease(body, currentVersion(), installedService());
 }
-
-void RemoteManager::setOnStateChanged(StateCallback cb) {
-    std::lock_guard lock(impl_->mutex);
-    impl_->onStateChanged = std::move(cb);
-}
-
-RemoteSnapshot RemoteManager::snapshot() const {
-    std::lock_guard lock(impl_->mutex);
-    return impl_->state;
-}
-
-void RemoteManager::checkIfStale(const std::string& resolvedLang, const std::string& skippedVersion,
-                                 uint64_t minIntervalMs) {
-    {
-        std::lock_guard lock(impl_->mutex);
-        const ULONGLONG now = GetTickCount64();
-        if (impl_->lastCheckedAtMs != 0 && (now - impl_->lastCheckedAtMs) < minIntervalMs) {
-            return;
-        }
-    }
-    checkAsync(resolvedLang, skippedVersion);
-}
-
-void RemoteManager::checkAsync(const std::string& resolvedLang, const std::string& skippedVersion) {
-    {
-        std::lock_guard lock(impl_->mutex);
-        if (impl_->checking ||
-            impl_->state.phase == RemotePhase::Downloading ||
-            impl_->state.phase == RemotePhase::Verifying ||
-            impl_->state.phase == RemotePhase::Installing) {
-            return;
-        }
-        impl_->checking = true;
-        impl_->lastCheckedAtMs = GetTickCount64();
-    }
-    std::weak_ptr<Impl> weak = impl_;
-    std::thread([weak, resolvedLang, skippedVersion] {
-        auto res = checkForUpdates(resolvedLang, false, skippedVersion);
-        auto impl = weak.lock();
-        if (!impl) return;
-        RemoteSnapshot snap;
-        StateCallback cb;
-        bool changed = false;
-        {
-            std::lock_guard lock(impl->mutex);
-            impl->checking = false;
-            if (impl->state.phase == RemotePhase::Downloading ||
-                impl->state.phase == RemotePhase::Verifying ||
-                impl->state.phase == RemotePhase::Installing) {
-                return;
-            }
-            if (res.ok && res.updateAvailable) {
-                const bool same = impl->state.phase == RemotePhase::Available &&
-                                  impl->state.available == res.info.version &&
-                                  impl->state.notes == res.info.notes;
-                impl->lastAvailable = res.info;
-                impl->state.current = res.currentVersion;
-                impl->state.available = res.info.version;
-                impl->state.notes = res.info.notes;
-                impl->state.phase = RemotePhase::Available;
-                impl->state.progress = 0.0;
-                impl->state.error.clear();
-                changed = !same;
-            } else if (res.ok && !res.updateAvailable && impl->state.phase != RemotePhase::Idle) {
-                impl->lastAvailable.reset();
-                impl->state.available.clear();
-                impl->state.notes.clear();
-                impl->state.phase = RemotePhase::Idle;
-                impl->state.progress = 0.0;
-                impl->state.error.clear();
-                changed = true;
-            }
-            snap = impl->state;
-            cb = impl->onStateChanged;
-        }
-        if (changed) impl->notify(snap, cb);
-    }).detach();
-}
-
-CheckResult RemoteManager::checkNow(const std::string& resolvedLang, bool manual,
-                                    const std::string& skippedVersion) {
-    {
-        std::lock_guard lock(impl_->mutex);
-        impl_->lastCheckedAtMs = GetTickCount64();
-    }
-    auto res = checkForUpdates(resolvedLang, manual, skippedVersion);
-    RemoteSnapshot snap;
-    StateCallback cb;
-    bool changed = false;
-    {
-        std::lock_guard lock(impl_->mutex);
-        if (impl_->state.phase != RemotePhase::Downloading &&
-            impl_->state.phase != RemotePhase::Verifying &&
-            impl_->state.phase != RemotePhase::Installing) {
-            if (res.ok && res.updateAvailable) {
-                const bool same = impl_->state.phase == RemotePhase::Available &&
-                                  impl_->state.available == res.info.version &&
-                                  impl_->state.notes == res.info.notes;
-                impl_->lastAvailable = res.info;
-                impl_->state.current = res.currentVersion;
-                impl_->state.available = res.info.version;
-                impl_->state.notes = res.info.notes;
-                impl_->state.phase = RemotePhase::Available;
-                impl_->state.progress = 0.0;
-                impl_->state.error.clear();
-                changed = !same;
-            } else if (res.ok && !res.updateAvailable && impl_->state.phase != RemotePhase::Idle) {
-                impl_->lastAvailable.reset();
-                impl_->state.available.clear();
-                impl_->state.notes.clear();
-                impl_->state.phase = RemotePhase::Idle;
-                impl_->state.progress = 0.0;
-                impl_->state.error.clear();
-                changed = true;
-            }
-        }
-        snap = impl_->state;
-        cb = impl_->onStateChanged;
-    }
-    if (changed) impl_->notify(snap, cb);
-    return res;
-}
-
-bool RemoteManager::installAvailable(bool relaunchPanel,
-                                     unsigned long panelPid,
-                                     const std::string& manualRefreshLang) {
-    bool needsManualRefresh = false;
-    {
-        std::lock_guard lock(impl_->mutex);
-        if (impl_->state.phase == RemotePhase::Downloading ||
-            impl_->state.phase == RemotePhase::Verifying ||
-            impl_->state.phase == RemotePhase::Installing) {
-            return true;
-        }
-        if (!impl_->lastAvailable && !manualRefreshLang.empty()) {
-            needsManualRefresh = true;
-        }
-    }
-    if (needsManualRefresh) {
-        auto check = checkForUpdates(manualRefreshLang, true, "");
-        if (check.ok && check.updateAvailable) {
-            std::lock_guard lock(impl_->mutex);
-            if (impl_->state.phase == RemotePhase::Idle || impl_->state.phase == RemotePhase::Error) {
-                impl_->lastAvailable = check.info;
-                impl_->state.current = check.currentVersion;
-                impl_->state.available = check.info.version;
-                impl_->state.notes = check.info.notes;
-                impl_->state.phase = RemotePhase::Available;
-                impl_->state.progress = 0.0;
-                impl_->state.error.clear();
-            }
-        }
-    }
-
-    UpdateInfo release;
-    RemoteSnapshot snap;
-    StateCallback cb;
-    {
-        std::lock_guard lock(impl_->mutex);
-        if (impl_->state.phase == RemotePhase::Downloading ||
-            impl_->state.phase == RemotePhase::Verifying ||
-            impl_->state.phase == RemotePhase::Installing) {
-            return true;
-        }
-        if ((impl_->state.phase != RemotePhase::Available && impl_->state.phase != RemotePhase::Error) ||
-            !impl_->lastAvailable) {
-            return false;
-        }
-        release = *impl_->lastAvailable;
-        impl_->state.available = release.version;
-        impl_->state.notes = release.notes;
-        impl_->state.phase = RemotePhase::Downloading;
-        impl_->state.progress = 0.0;
-        impl_->state.error.clear();
-        snap = impl_->state;
-        cb = impl_->onStateChanged;
-    }
-    impl_->notify(snap, cb);
-
-    std::weak_ptr<Impl> weak = impl_;
-    std::thread([weak, release, relaunchPanel, panelPid] {
-        auto emitPhase = [&](RemotePhase phase, double progress, const std::string& err) {
-            auto impl = weak.lock();
-            if (!impl) return;
-            RemoteSnapshot s;
-            StateCallback callback;
-            {
-                std::lock_guard lock(impl->mutex);
-                impl->state.phase = phase;
-                impl->state.progress = progress;
-                impl->state.error = err;
-                s = impl->state;
-                callback = impl->onStateChanged;
-            }
-            impl->notify(s, callback);
-        };
-
-        auto res = downloadAndApplyUpdate(
-            release,
-            relaunchPanel,
-            panelPid,
-            [&](ApplyStage stage) {
-                if (stage == ApplyStage::Downloading) {
-                    emitPhase(RemotePhase::Downloading, 0.0, {});
-                } else if (stage == ApplyStage::Verifying) {
-                    emitPhase(RemotePhase::Verifying, 1.0, {});
-                } else if (stage == ApplyStage::Installing) {
-                    emitPhase(RemotePhase::Installing, 1.0, {});
-                    // Flush state before restart.
-                    Sleep(150);
-                }
-            },
-            [&](double progress) {
-                auto impl = weak.lock();
-                if (!impl) return;
-                RemoteSnapshot s;
-                StateCallback callback;
-                {
-                    std::lock_guard lock(impl->mutex);
-                    if (impl->state.phase != RemotePhase::Downloading) return;
-                    impl->state.progress = std::clamp(progress, 0.0, 1.0);
-                    s = impl->state;
-                    callback = impl->onStateChanged;
-                }
-                impl->notify(s, callback);
-            });
-
-        if (!res.ok) {
-            emitPhase(RemotePhase::Error, 0.0, res.error.empty() ? "Update failed." : res.error);
-        }
-    }).detach();
-    return true;
-}
-
 } // namespace tv::updater

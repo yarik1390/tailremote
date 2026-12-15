@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "2.0.0" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(TAILREMOTE_VERSION "2.1.0-adaptive.5" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
@@ -150,6 +150,7 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
 )
+target_compile_definitions(host PRIVATE TV_PRODUCT_VERSION="${_tv_ver}")
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
@@ -205,6 +206,10 @@ endif()
 option(TAILREMOTE_BUILD_TESTS "Build Windows unit tests" OFF)
 if(TAILREMOTE_BUILD_TESTS)
   enable_testing()
+
+  add_executable(test_adaptive_update tests/test_adaptive_update.cpp)
+  target_link_libraries(test_adaptive_update PRIVATE host)
+  add_test(NAME test_adaptive_update COMMAND test_adaptive_update)
 
   add_executable(test_json tests/test_json.cpp)
   target_include_directories(test_json PRIVATE host)

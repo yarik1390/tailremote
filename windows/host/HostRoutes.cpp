@@ -139,36 +139,11 @@ void replyEmpty(Res& res, int status) {
     res.status = status;
     res.set_content("{}", "application/json");
 }
-void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
-    out.set("current", s.current);
-    const char* stateStr = "idle";
-    switch (s.phase) {
-    case updater::RemotePhase::Idle:        stateStr = "idle"; break;
-    case updater::RemotePhase::Available:   stateStr = "available"; break;
-    case updater::RemotePhase::Downloading: stateStr = "downloading"; break;
-    case updater::RemotePhase::Verifying:   stateStr = "verifying"; break;
-    case updater::RemotePhase::Installing:  stateStr = "installing"; break;
-    case updater::RemotePhase::Error:       stateStr = "error"; break;
-    }
-    out.set("state", stateStr);
-    if (s.phase == updater::RemotePhase::Downloading) {
-        out.set("progress", std::clamp(s.progress, 0.0, 1.0));
-    }
-    if (s.phase == updater::RemotePhase::Error && !s.error.empty()) {
-        out.set("error", s.error);
-    }
-    if (s.phase != updater::RemotePhase::Idle && !s.available.empty()) {
-        out.set("available", s.available);
-        if (!s.notes.empty()) out.set("notes", s.notes);
-    }
-}
-
 void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           const bool& physicalModes, const std::wstring& web,
                           const std::function<bool(const Req&)>& local,
                           const std::function<std::vector<Display>()>& available,
                           std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
-                          updater::RemoteManager& updaterMgr,
                           SessionMap& sessions, DirectConfig& directCfg,
                           std::string& directError, std::string& lastSessionError,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
@@ -237,7 +212,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         payload.set("displayModes", physicalModes)
                .set("virtualDisplays", physicalModes)
                .set("virtualDisplayDriverInstalled", vdd::isDriverInstalled());
-        writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
+        payload.addObj("update").set("current", updater::currentVersion()).set("state", "idle");
         if (management) {
             const bool installed = serviceInstalled();
             payload.set("connections", static_cast<uint64_t>(sessions.size()))
@@ -414,36 +389,19 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             auto bodyDoc = JsonDoc::parse(r.body);
             if (bodyDoc.root().isObject()) manual = bodyDoc.root().boolean("manual", true);
         }
-        auto check = updaterMgr.checkNow(resolvedLanguage(), manual, skippedUpdateVersion());
+        updater::CheckResult check;
+        if (manual) check = updater::checkForUpdates();
+        else { check.currentVersion = updater::currentVersion(); check.ok = true; }
         auto doc = MutJsonDoc::object();
-        doc.root().set("ok", check.ok)
-                  .set("updateAvailable", check.updateAvailable)
-                  .set("currentVersion", check.currentVersion)
-                  .set("error", check.error);
-        writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
+        doc.root().set("ok", check.ok).set("updateAvailable", check.updateAvailable)
+                  .set("currentVersion", check.currentVersion).set("error", check.error);
+        auto update = doc.root().addObj("update");
+        update.set("current", check.currentVersion).set("state", check.updateAvailable ? "available" : "idle");
+        if (check.updateAvailable) update.set("available", check.info.version);
         reply(res, doc);
     });
-    srv.Post("/api/update/install", [&, isDirect](const Req& r, Res& res) {
-        const bool hostLocal = !isDirect && local(r);
-        bool relaunchPanel = false;
-        unsigned long panelPid = 0;
-        std::string manualLang;
-        if (hostLocal && !r.body.empty()) {
-            auto bodyDoc = JsonDoc::parse(r.body);
-            auto body = bodyDoc.root();
-            if (body.isObject()) {
-                relaunchPanel = body.boolean("relaunchPanel", false);
-                int64_t pidVal = body.i64("panelPid", 0);
-                if (pidVal > 0) panelPid = static_cast<unsigned long>(pidVal);
-                if (body.boolean("manual", false)) manualLang = resolvedLanguage();
-            }
-        }
-        if (!updaterMgr.installAvailable(relaunchPanel, panelPid, manualLang)) {
-            return replyError(res, "No update available.", 409);
-        }
-        auto doc = MutJsonDoc::object();
-        writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
-        reply(res, doc);
+    srv.Post("/api/update/install", [](const Req&, Res& res) {
+        return replyError(res, "Use the Windows panel to download updates.", 403);
     });
     auto displayModeRoute = [&, ownerOf](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Physical display modes unavailable", 404);

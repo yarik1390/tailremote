@@ -17,7 +17,6 @@ using AuthFailures = tv::FlatMap<std::string, std::vector<std::chrono::steady_cl
 void reply(Res& res, const MutJsonDoc& body, int status = 200);
 void replyEmpty(Res& res, int status = 200);
 void replyError(Res& res, std::string_view msg, int status = 400);
-void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s);
 JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
@@ -39,7 +38,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           const std::function<bool(const Req&)>& local,
                           const std::function<std::vector<Display>()>& available,
                           std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
-                          updater::RemoteManager& updaterMgr,
                           SessionMap& sessions, DirectConfig& directCfg,
                           std::string& directError, std::string& lastSessionError,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,

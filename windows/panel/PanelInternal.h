@@ -119,7 +119,6 @@ struct DialogState {
     bool portApplying = false;
 
     std::optional<tv::updater::UpdateInfo> activeUpdateInfo;
-    std::string activeUpdateCurrentVer;
     bool updateCheckBusy = false, updateApplyBusy = false;
     float updateSpinAngle = 0.0f;
 

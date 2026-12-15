@@ -124,6 +124,17 @@ class HTTPContract(unittest.TestCase):
         with Wire(port or self.port) as c:
             c.send(self.header(path, method, headers, body, port)); c.send(body)
             return c.response(head=method == 'HEAD')
+    def test_windows_updates_are_manual_and_cannot_install_via_http(self):
+        current = json.loads(self.request('/api/status')[2])['update']
+        self.assertEqual(current['state'], 'idle')
+        status, _, body = self.post('/api/update/check', b'{"manual":false}')
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['updateAvailable'])
+        self.assertEqual(result['currentVersion'], current['current'])
+        self.assertEqual(self.post('/api/update/install', b'{"manual":true}')[0], 403)
+
     def post(self, path, body=b'{}', **kw):
         h = {'Origin': self.origin}; h.update(kw.pop('headers', {}))
         return self.request(path, 'POST', h, body, **kw)

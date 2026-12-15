@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Preview 2.1.0-adaptive.4 · 15 December 2026 · Windows x64
+Preview 2.1.0-adaptive.5 · 15 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -49,9 +49,12 @@ The browser buffer hint tracks jitter and loss independently. Browsers can ignor
 
 ## Updates
 
-In PowerShell, from the extracted portable folder, run `.\Update-Adaptive.ps1` to check for a newer [Adaptive release](https://github.com/yarik1390/tailremote/releases). The checker contacts GitHub only when you run it. It includes Adaptive previews. It ignores drafts and unrelated tags. If you have an earlier preview without the script, download a newer portable ZIP manually and copy your private trusted-peers.txt into the new folder.
+Right-click the Windows tray icon and choose **Check for Updates**, or click the version in the panel. The app checks the first 100 [fork releases](https://github.com/yarik1390/tailremote/releases) only on request. It compares all four numeric components of Adaptive tags, including preview releases. Drafts and unrelated tags are ignored. The optional command `tailremote update` checks the same feed without downloading.
 
-Use `.\Update-Adaptive.ps1 -Stage` to download a newer build into a separate folder next to this one. It verifies the SHA-256 digest from GitHub, rejects unexpected file types or duplicate paths, checks the version, and copies your local trusted-peers.txt. The check relies on the security of the GitHub account. The executable is unsigned. Review the release notes and viewer list before switching. Quit the old host from the tray, then launch the new copy. Keep the old folder for rollback. Neither command starts a host, stops a service or overwrites the current build.
+Choose **Yes** to download. TailRemote checks the exact GitHub URL and SHA-256 digest, marks the file as an internet download and opens its new Downloads folder. This relies on the security of the GitHub account. The builds are unsigned. The panel never runs downloaded code. Remote browsers cannot start an installation.
+
+- **Existing Adaptive service in Program Files** — open the downloaded Setup executable. It uses Windows .NET Framework 4.8 and asks for administrator approval. Leave Tailscale running. Setup asks the panel and tray to close before stopping the service. If Windows refuses, close them manually and retry. Active viewers will disconnect briefly. Setup keeps the viewer file, backs up the old installation beside it and attempts to restore the previous host if startup fails. It leaves service registration and startup settings alone.
+- **Portable ZIP** — extract to a fresh folder and copy your own trusted-peers.txt before starting the new host. Keep the old folder for rollback. If only a ZIP is available for a service install, wait for the service installer. Do not start a second host.
 
 ### Bringing upstream changes into the fork
 
@@ -77,7 +80,7 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.4 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.1.0-adaptive.5 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/quality.test.mjs
@@ -86,4 +89,4 @@ python tests/quality_browser.py
 .\tests\update_adaptive.ps1
 ```
 
-The browser test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.4`. For future releases increment the last number in both the build and packaging commands. Publish the generated ZIP and checksum on the tested commit with a matching tag such as `adaptive-2.1.0.4`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The browser test needs Python Playwright and Chrome. Set CHROME to the Chrome executable if necessary. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.5`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.1.0.5-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.1.0.5`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

@@ -144,8 +144,7 @@ static LRESULT onCreate(HWND w) {
     render(true);
     SetTimer(w, 1, 2000, nullptr);
     SetTimer(w, 3, 8000, nullptr);
-    SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide) ? 600 : 5000, nullptr);
-    SetTimer(w, 6, 24u * 60u * 60u * 1000u, nullptr);
+    if (startupManualCheck || startupShowVddGuide) SetTimer(w, 5, 600, nullptr);
     refresh();
     beginDiscovery();
     return 0;

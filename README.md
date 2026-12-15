@@ -4,6 +4,8 @@ An independent Windows x64 fork of [LewisOrton/tailremote](https://github.com/Le
 
 **[Setup and profiles](ADAPTIVE.md) · [Adaptive releases](https://github.com/yarik1390/tailremote/releases) · [Updating](ADAPTIVE.md#updates)**
 
+In Windows, right-click the TailRemote tray icon and choose **Check for Updates**. Adaptive checks this fork on demand and verifies the selected Windows download before opening its folder.
+
 The unsigned portable build requires an explicit list of trusted Tailscale viewers. A listed viewer can control your computer. Read the guide before enabling access. Keep the private viewer list out of Git and release archives.
 
 ---

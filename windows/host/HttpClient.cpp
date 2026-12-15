@@ -85,7 +85,7 @@ bool openGetRequest(const std::wstring& url,
         error = "Request init failed";
         return false;
     }
-    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(reqOut.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
 
     if (!WinHttpSendRequest(reqOut.get(),
@@ -126,7 +126,12 @@ bool getString(const std::wstring& url,
     body.clear();
     char buf[8192];
     DWORD read = 0;
-    while (WinHttpReadData(req.get(), buf, sizeof(buf), &read) && read > 0) {
+    while (true) {
+        if (!WinHttpReadData(req.get(), buf, sizeof(buf), &read)) {
+            error = "Download interrupted";
+            return false;
+        }
+        if (!read) break;
         if (body.size() + read > maxBytes) {
             error = "Response exceeds size limit";
             return false;

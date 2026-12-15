@@ -126,9 +126,6 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
             startUpdateCheck(manual);
         }
     }
-    if (timer == 6) {
-        startUpdateCheck(false);
-    }
     return 0;
 }
 
@@ -236,10 +233,15 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
     case updateChecked: {
         std::unique_ptr<tv::updater::CheckResult> res((tv::updater::CheckResult *)b);
         updateCheckBusy = false;
+        if (window && IsWindow(w)) render();
         if (!window || !IsWindow(w) || !res)
             return 0;
         bool manual = a != 0;
         if (!res->ok) {
+            dialogs.activeUpdateInfo.reset();
+            model.updateState = "idle";
+            model.updateAvailable.clear();
+            render();
             if (manual) {
                 auto body = tv::i18n::format(T(tv::i18n::Key::UpdateCheckFailedBodyFmt), L"{error}",
                                              tv::i18n::toWide(res->error));
@@ -248,19 +250,11 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             return 0;
         }
         if (res->updateAvailable) {
-            if (!res->info.urls.empty() && !res->info.sha256.empty()) {
-                dialogs.activeUpdateInfo = res->info;
-            } else {
-                dialogs.activeUpdateInfo.reset();
-            }
-            dialogs.activeUpdateCurrentVer = res->currentVersion;
-            if (!dialogs.updateApplyBusy && model.updateState != "downloading" &&
-                model.updateState != "verifying" && model.updateState != "installing") {
-                model.updateState = "available";
-                model.updateCurrent = res->currentVersion;
-                model.updateAvailable = res->info.version;
-                render();
-            }
+            dialogs.activeUpdateInfo = res->info;
+            model.updateState = "available";
+            model.updateAvailable = res->info.version;
+            render();
+            startUpdateInstall();
         } else {
             dialogs.activeUpdateInfo.reset();
             if (!dialogs.updateApplyBusy && model.updateState != "downloading" &&
@@ -301,9 +295,15 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (!window || !IsWindow(w))
             return 0;
         if (res && res->ok) {
-            DestroyWindow(window);
+            dialogs.activeUpdateInfo.reset();
+            model.updateState = "idle";
+            model.updateAvailable.clear();
+            render();
+            if ((INT_PTR)ShellExecuteW(window, L"open", res->folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL) <= 32)
+                MessageBoxW(window, res->folder.c_str(), L"Verified download saved", MB_OK);
             return 0;
         }
+        if (res) MessageBoxW(window, tv::i18n::toWide(res->error).c_str(), L"Download failed", MB_ICONWARNING);
         model.updateState = "error";
         render();
         return 0;

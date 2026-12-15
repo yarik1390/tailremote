@@ -1,4 +1,5 @@
 #include "Cli.h"
+#include "../updater/Updater.h"
 #include "CliInternal.h"
 #include "DirectNetwork.h"
 #include "Tailnet.h"
@@ -99,7 +100,7 @@ void printHelp() {
         "  tailremote stop                    Stop the running TailRemote host\n"
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
-        "  tailremote update                  Show Adaptive portable update instructions\n"
+        "  tailremote update                  Check for Adaptive releases on GitHub\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
@@ -130,12 +131,13 @@ int runUrl() {
 }
 
 int runUpdate() {
-    // A different installation may own the local API. Never update that host.
-    std::fputs("In PowerShell, from the Adaptive portable folder:\n"
-               "  .\\Update-Adaptive.ps1          Check GitHub releases\n"
-               "  .\\Update-Adaptive.ps1 -Stage   Verify and prepare a separate copy\n"
-               "https://github.com/yarik1390/tailremote/releases\n", stdout);
-    std::fflush(stdout);
+    auto result = updater::checkForUpdates();
+    if (!result.ok) return fail(result.error);
+    std::printf("Installed: %s\n", result.currentVersion.c_str());
+    if (result.updateAvailable)
+        std::printf("Available: %s\n%s\nSHA-256: %s\n", result.info.version.c_str(),
+                    result.info.url.c_str(), result.info.sha256.c_str());
+    else std::puts("No newer Adaptive release found on GitHub.");
     return 0;
 }
 
