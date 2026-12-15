@@ -14,9 +14,10 @@ parser.add_argument("--private-migration", nargs=3, metavar=("MACHINE", "ORIGINA
                     help="Local only. Never publish or distribute a migration executable.")
 args = parser.parse_args()
 archive = args.archive.resolve()
-match = re.fullmatch(r"TailRemote-Adaptive-(\d+\.\d+\.\d+)\.(\d+)-win64.zip", archive.name)
+match = re.fullmatch(r"TailRemote-Adaptive-(\d+\.\d+\.\d+)\.(\d+)-win64\.zip", archive.name, re.ASCII)
 if not match:
     parser.error("Expected the Adaptive Windows archive")
+version = f"{match[1]}.{match[2]}"
 product = f"{match[1]}-adaptive.{match[2]}"
 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
 if archive.with_suffix(".sha256").read_text().split()[0] != digest:
@@ -40,7 +41,13 @@ if output.exists():
     parser.error("Output already exists")
 with tempfile.TemporaryDirectory() as d:
     source = Path(d) / "Package.cs"
-    source.write_text(f'''internal static class Package {{
+    source.write_text(f'''using System.Reflection;
+[assembly: AssemblyTitle("TailRemote Adaptive Setup")]
+[assembly: AssemblyProduct("TailRemote Adaptive")]
+[assembly: AssemblyFileVersion("{version}")]
+[assembly: AssemblyInformationalVersion("{product}")]
+
+internal static class Package {{
     public const string Product = "{product}";
     public const string Digest = "{digest}";
     public const string Machine = "{machine}";

@@ -91,7 +91,7 @@ export function createGovernor() {
     bad = good = fast = severe = 0;
     plateau.length = recentRtt.length = 0;
   }
-  return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter, freezes = 0 }, profile) {
+  return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter, freezes = 0, decoded = true }, profile) {
     if (!Number.isFinite(now) || now <= last) return null;
     if (now - last > 3500) { resetSamples(); floor = null; }
     last = now;
@@ -107,7 +107,7 @@ export function createGovernor() {
     // A route change can move the RTT floor by hundreds of milliseconds.
     // Re-learn it only after five quiet samples in a narrow, flat band.
     let newFloor = false;
-    if (validRtt && rtt - floor >= 20 && lossPct < 0.4 && framesDroppedDelta === 0 &&
+    if (decoded && validRtt && rtt - floor >= 20 && lossPct < 0.4 && framesDroppedDelta === 0 &&
         !stalled && j !== null && j < 10) {
       plateau.push(rtt);
       if (plateau.length > 5) plateau.shift();
@@ -120,7 +120,9 @@ export function createGovernor() {
     } else plateau.length = 0;
     const queue = validRtt ? rtt - floor : 0;
     const stressed = lossPct >= 2 || stalled || j >= 35 || (queue >= 60 && (j >= 15 || lossPct >= 1));
-    const stable = lossPct < 1 && !stalled && framesDroppedDelta <= 1 && j < 15 && queue < 20;
+    // Packets may arrive while the decoder waits for a keyframe. Continue to
+    // react to loss, but require playback progress before raising a limit.
+    const stable = decoded && lossPct < 1 && !stalled && framesDroppedDelta <= 1 && j < 15 && queue < 20;
     // A flat, longer route with moderate random loss still gets a bitrate
     // cut. Preserve motion unless jitter, worsening delay or loss warrants it.
     const rising = recentRtt.length === 4 && rtt - recentRtt[0] >= 12;

@@ -317,7 +317,17 @@ function Invoke-WebRequest($Uri, $OutFile, $TimeoutSec, [switch]$UseBasicParsing
         setup = subprocess.run([sys.executable, REPO / "scripts/package-service.py", package],
                                capture_output=True, text=True)
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
-        self.assertTrue((self.output / f"TailRemote-Adaptive-{VERSION}-win64-Setup.exe").is_file())
+        installer = self.output / f"TailRemote-Adaptive-{VERSION}-win64-Setup.exe"
+        self.assertTrue(installer.is_file())
+        info = subprocess.run([
+            "pwsh", "-NoProfile", "-Command",
+            f"$v = (Get-Item -LiteralPath '{installer.name}').VersionInfo; "
+            "$v.FileDescription; $v.ProductName; $v.FileVersion; $v.ProductVersion"
+        ], cwd=self.output, check=True, capture_output=True, text=True)
+        major, preview = VERSION.rsplit(".", 1)
+        self.assertEqual(info.stdout.splitlines(), [
+            "TailRemote Adaptive Setup", "TailRemote Adaptive", VERSION, f"{major}-adaptive.{preview}"
+        ])
 
 
 if __name__ == "__main__":

@@ -29,6 +29,12 @@ window.holdDisplaySwitch = false;
 window.heldStatsSession = null;
 window.statsRequests = [];
 window.mediaRequests = 0;
+window.keyRequests = 0;
+const send = RTCDataChannel.prototype.send;
+RTCDataChannel.prototype.send = function(data) {
+  if (data === 'request-keyframe') keyRequests++;
+  return send.call(this, data);
+};
 const readStats = RTCPeerConnection.prototype.getStats;
 RTCPeerConnection.prototype.getStats = function(...args) {
   mediaRequests++;
@@ -44,7 +50,20 @@ RTCPeerConnection.prototype.getStats = function(...args) {
     return Promise.resolve(window.lastReport = report);
   }
   if (window.staleVideo && window.lastReport) return Promise.resolve(window.lastReport);
-  return readStats.apply(this, args).then(report => (window.lastReport = report));
+  return readStats.apply(this, args).then(report => {
+    if (window.stuckWithTraffic) {
+      report = new Map(report);
+      for (const [id, r] of report) {
+        if (r.type === 'inbound-rtp' && r.kind === 'video' && r.framesDecoded > 0) {
+          window.heldFrame ??= r.framesDecoded;
+          window.heldReads++;
+          report.set(id, {...r, framesDecoded:heldFrame, framesPerSecond:0,
+            packetsReceived:120 * heldReads, packetsLost:0, framesDropped:0, freezeCount:0, jitter:0.002});
+        }
+      }
+    }
+    return window.lastReport = report;
+  });
 };
 window.releaseHeld = () => { held.splice(0).forEach(release => release()); };
 const waitForRelease = () => new Promise(resolve => held.push(resolve));
@@ -287,15 +306,32 @@ def frozen_decoder(browser):
         click(page, '#panelContent .segmented button:last-child')
         page.locator('#panel summary').click()
         page.wait_for_function('qualityReport.textContent.includes("640×360") && statsHudText.textContent.includes("640×360")')
-        page.evaluate('window.frozenVideo = true')
+        page.evaluate('window.keyRequests = 0; window.frozenVideo = true')
         page.wait_for_function('!qualityReport.textContent.includes("Live ") && !statsHudText.textContent.includes("640×360")',
                                timeout=5100)
         assert '73 ms RTT' in page.inner_text('#panel .readings')
+        assert page.evaluate('keyRequests === 0'), 'silent link requested a keyframe'
         page.evaluate('window.frozenVideo = false')
         page.wait_for_function('qualityReport.textContent.includes("Live 640×360")')
         assert page.evaluate('offers.length === 1')
         assert not errors, errors
         print('PASS: frozen decoder clears live video but retains current network statistics')
+    finally:
+        context.close()
+
+
+def stalled_decoder_with_traffic(browser):
+    context, page, errors = open_viewer(browser)
+    try:
+        page.evaluate('window.keyRequests = 0; window.heldReads = 0; window.stuckWithTraffic = true')
+        page.wait_for_function('heldReads >= 6')
+        assert page.evaluate('keyRequests === 1'), page.evaluate('keyRequests')
+        assert page.evaluate('!changes.some(c => c.maxBitrateMbps > 3)'), page.evaluate('changes')
+        page.evaluate('window.stuckWithTraffic = false')
+        page.wait_for_function('changes.some(c => c.maxBitrateMbps === 35)')
+        assert page.evaluate('offers.length === 1 && keyRequests === 1')
+        assert not errors, errors
+        print('PASS: an active decoder stall requests one keyframe and postpones quality recovery')
     finally:
         context.close()
 
@@ -391,5 +427,6 @@ if __name__ == '__main__':
             expired_receiver_sample(browser)
             expired_receiver_sample(browser, stale=True)
             frozen_decoder(browser)
+            stalled_decoder_with_traffic(browser)
         finally:
             browser.close()

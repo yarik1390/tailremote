@@ -82,6 +82,29 @@ test('Smart starts cautiously, expands on clean traffic and never overwrites a p
   assert.equal(p.bitrate, 35);
 });
 
+test('packets without new decoded frames cannot release Smart or recovery limits', () => {
+  const next = path();
+  for (let i=0; i<5; i++) assert.equal(next({decoded:false}).probing, true);
+  assert.equal(next({decoded:true}).probing, true);
+  assert.equal(next({decoded:true}).probing, false);
+  const weak = {lossPct:12, jitter:30, decoded:false};
+  assert.equal(next(weak).level, 0);
+  assert.equal(next(weak).level, 2);
+  for (let i=0; i<12; i++) assert.equal(next({decoded:false, rtt:160}).level, 2);
+  for (let i=0; i<4; i++) assert.equal(next({decoded:true, rtt:160}).level, 2);
+  assert.equal(next({decoded:true, rtt:160}).level, 1);
+});
+
+test('a stopped decoder interrupts a clean fast-path streak', () => {
+  const next = path();
+  next({lossPct:4, rtt:10});
+  assert.equal(next({lossPct:4, rtt:10}).level, 1);
+  for (let i=0; i<3; i++) assert.equal(next({rtt:10}).level, 1);
+  assert.equal(next({rtt:10, decoded:false}).level, 1);
+  for (let i=0; i<3; i++) assert.equal(next({rtt:10}).level, 1);
+  assert.equal(next({rtt:10}).level, 0);
+});
+
 test('loss and recovery respect a custom low cap and preserve small frames', () => {
   const p = {...preset('custom'), adaptive:true, bitrate:1, fpsLimit:30};
   assert.equal(initialBudget(p), 1);

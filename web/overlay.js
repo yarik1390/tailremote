@@ -380,8 +380,17 @@ export function initOverlay({
         // The statistics clock can keep ticking even if the decoder has
         // stopped. Network measurements remain useful during a video stall.
         const frames = videoIn.framesDecoded;
+        const decoded = !Number.isFinite(frames) || !Number.isFinite(hudPrev?.frames) || frames > hudPrev.frames;
         const decodedAt = Number.isFinite(frames) && frames === hudPrev?.frames ? hudPrev.decodedAt : readAt;
         const stalled = readAt - decodedAt > 2500;
+        // Request one keyframe for this stuck decoder. Leave silent links,
+        // idle capture and the initial frame watchdog alone.
+        if (stalled && frames > 0 && recv - hudPrev.recv >= 15 && !session.switching &&
+            session.stallRequestFrame !== frames) {
+          try {
+            if (session.sendRaw?.('request-keyframe')) session.stallRequestFrame = frames;
+          } catch { /* The data channel can close during recovery. */ }
+        }
         hudPrev = { session, now, bytes, recv, lost, dropped, freezeCount, frames, readAt, decodedAt };
         getPanels()?.streamStats?.readReceiver(videoIn, codec, pair, fps, mbps, stalled);
         const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
@@ -394,7 +403,7 @@ export function initOverlay({
         setRevealNetState(barState);
         if (hasDelta && session.pc.connectionState === 'connected') {
           const prefs = getPrefs();
-          getPanels()?.sampleQuality(session, { now, pktsDelta, framesDroppedDelta, lossPct, freezes,
+          getPanels()?.sampleQuality(session, { now, pktsDelta, framesDroppedDelta, lossPct, freezes, decoded,
             rtt, jitter: Number.isFinite(videoIn.jitter) ? videoIn.jitter * 1000 : null });
           const transfer = getTransfer?.();
           const canShow = Boolean(prefs && transfer && !transfer.hasActionToast?.());
