@@ -1,4 +1,4 @@
-import { preset, restoreQuality, streamLimits } from './quality.js';
+import { preset, restoreQuality, streamLimits, initialBudget } from './quality.js';
 import { api } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
@@ -399,7 +399,7 @@ function startViewer() {
         const switchReq = api('/api/sessions/' + encodeURIComponent(prevSession.id) + '/display', 'POST', {
           displayId: display.id,
           fps: mode.fps,
-          maxBitrateMbps: mode.maxBitrateMbps,
+          maxBitrateMbps: initialBudget(prefs),
           updateBitrate: true,
           showCursor: touchViewer && prefs.touch === 'touch',
         });

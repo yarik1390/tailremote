@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Local preview 2.1.0-adaptive.1 · 15 December 2026 · Windows x64
+Local preview 2.1.0-adaptive.2 · 15 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -34,7 +34,11 @@ Use Quit from the tray to stop access. Closing the panel can leave the host runn
 
 Limits are requests. The display, browser, codec, GPU and congestion control determine delivery. Profiles do not resize the physical monitor. A change to the requested image bounds renegotiates video and can briefly interrupt the stream. Frame and bitrate changes normally apply live. Edits create a Custom profile saved in this browser per display. Existing Maxxing and Data Saver choices are retained. The toolbar indicates the configured frame limit, while the stats overlay shows measured FPS.
 
-With adaptation on, three consecutive stressed samples lower the bitrate and FPS ceilings. Sustained congestion can lower Windows capture dimensions to 75% and then 50%. Desktop Clarity keeps the pixel count. Twelve stable samples recover one step. The governor ignores sparse traffic and uses increased delay relative to the connection baseline. The browser buffer hint tracks jitter and loss independently. Browsers can ignore that hint. LAN Extreme, Maxxing and Data Saver keep fixed viewer limits. Host congestion control still applies.
+Smart Quality starts at up to 3 Mbps. Two consecutive healthy samples of active video unlock its 35 Mbps ceiling. The Stream panel shows the current limits below your saved choices. The sender still decides how much of that bandwidth to use.
+
+With adaptation on, two consecutive samples of loss, jitter, rising delay or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or substantial extra delay lower those limits to 2 Mbps and 30 FPS. Only eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Desktop Clarity keeps the pixel count. These limits never increase a lower user setting. Each eight consecutive healthy samples of active video restore one step. The viewer samples about once per second and ignores sparse traffic.
+
+The browser buffer hint tracks jitter and loss independently. Browsers can ignore that hint. LAN Extreme, Maxxing and Data Saver keep fixed viewer limits. Host congestion control still applies.
 
 ## Scope and verification
 
@@ -47,7 +51,7 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.1 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.1.0-adaptive.2 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/quality.test.mjs

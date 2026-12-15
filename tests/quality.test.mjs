@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { captureBounds, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
+import { captureBounds, initialBudget, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
 
 test('new phones and desktops start with appropriate caps, existing choices migrate', () => {
   assert.equal(restoreQuality({}, true).profile, 'mobile');
@@ -49,27 +49,65 @@ function path(profile = 'smart') {
   return (extra = {}, dt = 1000) => govern({now:now+=dt, pktsDelta:300, framesDroppedDelta:0,
     lossPct:0, rtt:120, jitter:3, ...extra}, profile);
 }
+test('Smart starts cautiously, expands on clean traffic and never overwrites a profile', () => {
+  const p = preset('smart');
+  assert.equal(initialBudget(p), 3);
+  assert.equal(initialBudget(preset('lan',{maxVideoMbps:100})), 100);
+  assert.equal(initialBudget(preset('mobile')), 5);
+  assert.equal(initialBudget(preset('auto')), null);
+  const next = path();
+  assert.equal(next({pktsDelta:5}), null);
+  assert.equal(next().probing, true);
+  assert.equal(next().probing, false);
+  assert.equal(streamLimits(p, [60]).maxBitrateMbps, 35);
+  assert.equal(next({lossPct:3}).level, 0);
+  assert.equal(next({lossPct:3}).level, 1);
+  assert.equal(p.bitrate, 35);
+});
+
+test('loss and recovery respect a custom low cap and preserve small frames', () => {
+  const p = {...preset('custom'), adaptive:true, bitrate:1, fpsLimit:30};
+  assert.equal(initialBudget(p), 1);
+  for (const step of [0,1,2,3])
+    assert.deepEqual(streamLimits(p, [60], step), {fps:30, maxBitrateMbps:1, scale:step===3?75:100});
+  const next = path();
+  next({lossPct:4}); next({lossPct:4});
+  for (let i=0; i<7; i++) assert.equal(next().level, 1);
+  assert.equal(next({pktsDelta:1}), null);
+  assert.equal(next().level, 1);
+});
+
 test('isolated loss and stable high RTT do not throttle the stream', () => {
   const next = path();
   for (let i=0; i<30; i++) assert.equal(next({lossPct:i%3===0?8:0}).level, 0);
   assert.equal(next({}, -500), null);
   assert.equal(next().target, 15);
 });
-test('react to persistent loss and drops, recover slowly and avoid oscillation', () => {
+test('moderate loss cuts bitrate before changing FPS or capture size', () => {
   const next = path();
-  for (let i=1; i<=12; i++)
-    assert.equal(next({lossPct:4}).level, Math.min(3, Math.floor(i/3)));
-  for (let i=1; i<=36; i++)
-    assert.equal(next().level, 3-Math.floor(i/12));
-  for (let i=1; i<=3; i++)
-    assert.equal(next({framesDroppedDelta:5}).level, Math.floor(i/3));
+  const p = preset('smart');
+  for (let i=1; i<=20; i++) {
+    const status = next({lossPct:4});
+    assert.equal(status.level, i < 2 ? 0 : 1);
+    if (i>=2) assert.deepEqual(streamLimits(p, [60], status.level),
+      {fps:60, maxBitrateMbps:3, scale:100});
+  }
+  for (let i=1; i<=8; i++) assert.equal(next().level, i<8 ? 1 : 0);
+});
+
+test('downscale only after repeated stalls, recover just one step at a time', () => {
+  const next = path();
+  const stress = {lossPct:8, framesDroppedDelta:7, freezes:1};
+  for (let i=1; i<=14; i++)
+    assert.equal(next(stress).level, i<2 ? 0 : i<6 ? 1 : i<14 ? 2 : 3);
+  assert.equal(streamLimits(preset('smart'), [60], 3).scale, 75);
+  for (let i=1; i<=24; i++) assert.equal(next().level, 3-Math.floor(i/8));
 });
 test('sparse traffic and long gaps break congestion streaks', () => {
   const next = path();
-  next({lossPct:10}); next({lossPct:10});
+  next({lossPct:10});
   assert.equal(next({pktsDelta:4, lossPct:50}), null);
   assert.equal(next({lossPct:10}).level, 0);
-  next({lossPct:10});
   assert.equal(next({lossPct:10}, 10000).level, 0);
 });
 test('detect growing queues and bound browser playout hints', () => {

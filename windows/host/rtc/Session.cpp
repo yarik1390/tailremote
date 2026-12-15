@@ -348,7 +348,9 @@ void Session::configureStream(int fps, int cap) {
     {
         std::lock_guard lock(videoMutex_);
         if (video_) {
-            video_->setTargetBitrate(std::min(startBitrate_, cap));
+            // A live limit change must not raise the encoder above TailRTC's
+            // latest estimate. Let congestion control probe for headroom.
+            video_->setTargetBitrate(std::min(lastTargetBitrate_.load(std::memory_order_relaxed), clampedCap));
         }
     }
     std::lock_guard lock(stats->mutex);

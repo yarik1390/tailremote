@@ -82,12 +82,15 @@ def check(browser, phone):
         page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
         expected = 'mobile' if phone else 'smart'
         start = page.evaluate('offers[0]')
-        assert start['maxBitrateMbps'] == (5 if phone else 35), start.keys()
+        assert start['maxBitrateMbps'] == (5 if phone else 3), start.keys()
         assert start['maxWidth'] == (1280 if phone else 2560)
         page.evaluate('document.querySelector("#qualityButton").click()')
         assert page.input_value('#qualityProfile') == expected
         assert page.locator('#qualityCap option').last.get_attribute('value') == '100'
         assert page.evaluate('panelContent.scrollWidth <= panelContent.clientWidth + 1')
+        if not phone:
+            page.wait_for_function('changes.some(c => c.maxBitrateMbps === 35)', timeout=9000)
+            assert page.input_value('#qualityCap') == '35'
         page.select_option('#qualityCap', '13')
         page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 13')
         page.select_option('#qualityRate', '30')
@@ -103,8 +106,10 @@ def check(browser, phone):
         page.evaluate('document.querySelector("#qualityButton").click()')
         if not phone:
             page.evaluate("window.impaired = true")
-            page.wait_for_function('changes.some(c => c.captureScale === 75)', timeout=15000)
-            assert page.evaluate('changes.some(c => c.maxBitrateMbps === 7 && c.fps === 30)')
+            page.wait_for_function('changes.some(c => c.maxBitrateMbps === 3 && c.fps === 60)')
+            page.wait_for_function('changes.some(c => c.maxBitrateMbps === 2 && c.fps === 30)')
+            assert page.evaluate('changes.every(c => c.captureScale === 100)')
+            page.wait_for_function('changes.some(c => c.captureScale === 75)', timeout=14000)
             assert '75% size' in page.inner_text('#qualityReport')
             page.evaluate('window.impaired = false')
             page.select_option('#qualityAdapt','off')

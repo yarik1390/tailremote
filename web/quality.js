@@ -43,14 +43,20 @@ export function restoreQuality(saved, phone, host) {
   return preset(phone ? 'mobile' : 'smart');
 }
 
+// Start Smart sessions with a small sending budget until we have feedback.
+// A fast path can lift the ceiling within two samples. Never persist this cap.
+export function initialBudget(prefs) {
+  return prefs.adaptive && prefs.profile === 'smart' ? Math.min(3, prefs.bitrate) : prefs.bitrate;
+}
+
 export function streamLimits(prefs, available, level = 0) {
   const ceiling = Math.min(prefs.fpsLimit, available.at(-1) || 60);
   const step = prefs.adaptive ? level : 0;
   const fps = Math.min(ceiling, [120, 60, 30, 30][step]);
-  const maxBitrateMbps = prefs.bitrate === null ? null :
-    Math.max(1, Math.round(prefs.bitrate * [1, 0.7, 0.45, 0.25][step]));
-  // Keep text at native resolution in Clarity, even under pressure.
-  const scale = prefs.profile === 'clarity' ? 100 : [100, 100, 75, 50][step];
+  const maxBitrateMbps = step === 0 ? prefs.bitrate : Math.min(prefs.bitrate, step === 1 ? 3 : 2);
+  // A size change recreates the Windows capture pipeline. Reserve it for
+  // sustained stalls, and preserve native pixels in the text profile.
+  const scale = prefs.profile !== 'clarity' && step === 3 ? 75 : 100;
   return { fps, maxBitrateMbps, scale };
 }
 
@@ -72,7 +78,8 @@ export function captureBounds(display, resolution, touch, screenWidth, screenHei
 // long-distance RTT alone isn't evidence of congestion. Use sustained changes.
 export function createGovernor() {
   let level = 0, bad = 0, good = 0, last = 0, floor = null, target = null;
-  return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter }, profile) {
+  let probing = true;
+  return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter, freezes = 0 }, profile) {
     if (!Number.isFinite(now) || now <= last) return null;
     if (now - last > 3500) { bad = good = 0; floor = null; }
     last = now;
@@ -81,12 +88,24 @@ export function createGovernor() {
     if (validRtt) floor = floor === null ? rtt : Math.min(rtt, floor + 0.25);
     const queue = validRtt ? rtt - floor : 0;
     const j = Number.isFinite(jitter) ? Math.max(0, jitter) : null;
-    const stressed = lossPct >= 2 || framesDroppedDelta >= 4 || j >= 35 || queue >= 60;
-    const stable = lossPct < 0.4 && framesDroppedDelta <= 1 && j < 15 && queue < 20;
-    bad = stressed ? bad + 1 : 0;
+    const stalled = freezes > 0 || framesDroppedDelta >= 4;
+    const stressed = lossPct >= 2 || stalled || j >= 35 || queue >= 60;
+    const stable = lossPct < 1 && !stalled && framesDroppedDelta <= 1 && j < 15 && queue < 20;
+    // Packet loss alone can persist even at a very low bitrate. Only shed
+    // frames or pixels when the decoder stalls or its queue keeps growing.
+    const escalate = level === 0 ? stressed : level === 1 ? stalled || queue >= 90 : stalled;
+    bad = escalate ? bad + 1 : 0;
     good = stable ? good + 1 : 0;
-    if (bad >= 3 && level < 3) { level++; bad = 0; }
-    if (good >= 12 && level > 0) { level--; good = 0; }
+    if (level < 3 && bad >= [2, 4, 8][level]) {
+      level++;
+      probing = false;
+      bad = good = 0;
+    } else if (level > 0 && good >= 8) {
+      level--;
+      bad = good = 0;
+    } else if (good >= 2) {
+      probing = false;
+    }
 
     // Browser hints only. Attack fast, release slowly, quantize to 5 ms.
     if (j !== null || validRtt) {
@@ -96,6 +115,6 @@ export function createGovernor() {
       if (target === null || desired > target) target = desired;
       else if (!stressed) target = Math.max(desired, target - 5);
     }
-    return { level, target };
+    return { level, target, probing };
   };
 }

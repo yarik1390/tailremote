@@ -1,4 +1,4 @@
-import { captureBounds } from './quality.js';
+import { captureBounds, initialBudget } from './quality.js';
 import { setViewerOffer, supportsEfficientHEVC } from './codec.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
@@ -642,7 +642,8 @@ export function initSession({
         audio: prefs.audio,
         showCursor: false,
       };
-      if (prefs.bitrate != null) request.maxBitrateMbps = prefs.bitrate;
+      const budget = initialBudget(prefs);
+      if (budget != null) request.maxBitrateMbps = budget;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (autoHEVC) request.preferredCodec = 'H265';
       else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';

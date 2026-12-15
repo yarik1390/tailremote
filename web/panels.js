@@ -1,4 +1,4 @@
-import { bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
+import { initialBudget, bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
 import { api } from './api.js';
 import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { t } from './i18n.js';
@@ -461,7 +461,7 @@ export function installPanels({
     owner = session;
     settings = prefs;
     governor = createGovernor();
-    lastMode = streamMode(prefs);
+    lastMode = { ...streamMode(prefs), maxBitrateMbps: initialBudget(prefs) };
     lastHint = undefined;
   }
 
@@ -516,6 +516,7 @@ export function installPanels({
     }
     if (!prefs.adaptive) return;
     const next = streamMode(prefs, result.level);
+    if (result.probing) next.maxBitrateMbps = initialBudget(prefs);
     if (next.fps !== lastMode.fps || next.maxBitrateMbps !== lastMode.maxBitrateMbps ||
         (getHost()?.adaptiveScale && next.scale !== lastMode.scale)) updateLiveStream(next, false);
   }
@@ -575,7 +576,7 @@ export function installPanels({
       size.value = prefs.resolution;
       adaptive.value = prefs.adaptive ? 'on' : 'off';
       const current = owner === getCurrent() && settings === prefs;
-      const mode = current ? lastMode : streamMode(prefs);
+      const mode = current ? lastMode : { ...streamMode(prefs), maxBitrateMbps: initialBudget(prefs) };
       report.textContent = [
         'Limits ' + mode.fps + ' fps',
         mode.maxBitrateMbps && mode.maxBitrateMbps + ' Mbps',

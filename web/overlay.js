@@ -317,6 +317,8 @@ export function initOverlay({
         const recv = videoIn.packetsReceived ?? 0;
         const lost = videoIn.packetsLost ?? 0;
         const dropped = videoIn.framesDropped ?? 0;
+        const freezeCount = videoIn.freezeCount ?? 0;
+        const freezes = hudPrev?.session === session ? Math.max(0, freezeCount - hudPrev.freezeCount) : 0;
         let mbps = null, lossPct = 0, pktsDelta = 0, framesDroppedDelta = 0, hasDelta = false;
         if (hudPrev && hudPrev.session === session && now > hudPrev.now) {
           hasDelta = true;
@@ -328,7 +330,7 @@ export function initOverlay({
           lossPct = pktsDelta > 0 ? (dLost * 100) / pktsDelta : 0;
           framesDroppedDelta = Math.max(0, dropped - hudPrev.dropped);
         }
-        hudPrev = { session, now, bytes, recv, lost, dropped };
+        hudPrev = { session, now, bytes, recv, lost, dropped, freezeCount };
         const fps = Number.isFinite(videoIn.framesPerSecond) ? Math.round(videoIn.framesPerSecond) : null;
         const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
         const barState =
@@ -340,7 +342,7 @@ export function initOverlay({
         setRevealNetState(barState);
         if (hasDelta && session.pc.connectionState === 'connected') {
           const prefs = getPrefs();
-          getPanels()?.sampleQuality(session, { now, pktsDelta, framesDroppedDelta, lossPct,
+          getPanels()?.sampleQuality(session, { now, pktsDelta, framesDroppedDelta, lossPct, freezes,
             rtt, jitter: Number.isFinite(videoIn.jitter) ? videoIn.jitter * 1000 : null });
           const transfer = getTransfer?.();
           const canShow = Boolean(prefs && transfer && !transfer.hasActionToast?.());
