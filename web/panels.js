@@ -458,7 +458,16 @@ export function installPanels({
     const prefs = getPrefs();
     if (prefs[key] === value) return;
     prefs[key] = value;
-    if (key === 'codec') onCodecChange?.();
+    if (key === 'codec') {
+      onCodecChange?.();
+      // A manual codec edit during a bounded retry commits the shown size.
+      // Reloading the regular Data Saver preset would lose that limit.
+      if (prefs.profile === 'saver' && prefs.resolution) {
+        prefs.profile = 'custom';
+        prefs.dataSaver = false;
+        syncQualityUi?.();
+      }
+    }
     save();
     refreshBadges();
     connect();

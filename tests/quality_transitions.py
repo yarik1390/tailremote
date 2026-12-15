@@ -178,6 +178,83 @@ def mobile_display_sizes(browser):
         context.close()
 
 
+def mobile_retry_across_displays(browser):
+    context, page, errors = open_viewer(browser, phone=True)
+
+    def check_offer(count, display, retry):
+        page.wait_for_function(f'offers.length >= {count} && hostPeer.connectionState === "connected"')
+        offer = page.evaluate('offers.at(-1)')
+        assert offer['displayID'] == display and offer['fps'] == 30
+        assert offer.get('codec') == ('H264' if retry else None)
+        assert (offer['maxWidth'], offer['maxHeight']) == ((1280, 720) if retry else (2560, 1440))
+
+    try:
+        click(page, '#fallbackH264Button')
+        check_offer(2, 'two', True)
+        # A host refresh must not re-open the stream that just failed to decode.
+        page.evaluate("""control.dispatchEvent(new MessageEvent('message',
+                        {data:'display-configuration-changed'}))""")
+        page.wait_for_function('offers.length > 2 || applied.some(([action]) => action === "display")')
+        assert page.evaluate('offers.length === 2'), 'display refresh discarded the Mobile retry'
+        click(page, '#reconnect')
+        check_offer(3, 'two', True)
+        click(page, '#displayButton')
+        click(page, '#panel >> text=Desktop')
+        check_offer(4, 'one', False)
+        click(page, '#displayButton')
+        click(page, '#panel >> text=Side')
+        check_offer(5, 'two', True)
+        assert page.evaluate("""JSON.parse(localStorage.getItem('tailremote.display.two')).profile === 'mobile'""")
+        page.reload()
+        check_offer(1, 'two', False)
+        click(page, '#fallbackH264Button')
+        check_offer(2, 'two', True)
+        click(page, '#qualityButton')
+        page.select_option('#qualityProfile', 'mobile')
+        check = page.evaluate("JSON.parse(localStorage.getItem('tailremote.display.two'))")
+        assert check['profile'] == 'mobile' and check['resolution'] == 1440
+        page.wait_for_function('offers.length === 3 && hostPeer.connectionState === "connected"')
+        click(page, '#reconnect')
+        page.wait_for_function('offers.length === 4 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers.at(-1).maxHeight === 1440')
+        assert not errors, errors
+        print('PASS: Mobile retry follows its display until a reload or explicit stream edit')
+    finally:
+        context.close()
+
+
+def mobile_retry_preferences(browser):
+    context, page, errors = open_viewer(browser, phone=True)
+    try:
+        click(page, '#fallbackH264Button')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        click(page, '#qualityButton')
+        click(page, '#panel details summary')
+        page.select_option('#panel details select', 'auto')
+        page.wait_for_function('offers.length === 3 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[2].maxHeight === 720 && !offers[2].codec')
+        assert page.input_value('#qualityProfile') == 'custom'
+        page.reload()
+        page.wait_for_function('offers.length === 1 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[0].maxHeight === 720 && !offers[0].codec')
+        # A newer preference for the same display from a second tab must win.
+        click(page, '#qualityButton')
+        page.select_option('#qualityProfile', 'mobile')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        click(page, '#fallbackH264Button')
+        page.wait_for_function('offers.length === 3 && hostPeer.connectionState === "connected"')
+        page.evaluate("""localStorage.setItem('tailremote.display.two', JSON.stringify({
+          codec:'auto', profile:'office'
+        }))""")
+        click(page, '#reconnect')
+        page.wait_for_function('offers.length === 4 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[3].maxHeight === 1080 && !offers[3].codec')
+        assert not errors, errors
+        print('PASS: Mobile retry respects a manual codec change and updated display preferences')
+    finally:
+        context.close()
+
+
 def manual_bitrate_during_display_request(browser):
     context, page, errors = open_viewer(browser)
     try:
@@ -439,6 +516,8 @@ if __name__ == '__main__':
         browser = pw.chromium.launch(executable_path=CHROME, headless=True)
         try:
             mobile_display_sizes(browser)
+            mobile_retry_across_displays(browser)
+            mobile_retry_preferences(browser)
             manual_bitrate_during_display_request(browser)
             new_session_details_ignore_old_stats(browser)
             shared_measurements_and_deadlines(browser)

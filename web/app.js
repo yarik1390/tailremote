@@ -133,12 +133,20 @@ function startViewer() {
     } catch {}
     return {};
   }
-  let mobileBeforeRetry = null;
+  // Reconnect and host display notifications can both rebuild prefs. Keep the
+  // retry scoped to this page and display, leaving the saved preset intact.
+  const mobileRetries = new Map();
+  function applyH264Retry() {
+    Object.assign(prefs, preset('saver'), { codec: 'H264' });
+    // Data Saver normally allows the viewer limit (up to 4K on touch).
+    if (mobileRetries.has(display.id)) prefs.resolution = 720;
+  }
   function save({ streamEdit = false } = {}) {
     if (!display || !prefs) return;
     // Audio, touch and overlay edits during a recovery attempt must not
     // permanently switch a Mobile viewer to H.264 and Data Saver.
-    if (streamEdit || prefs.profile !== 'saver' || prefs.codec !== 'H264') mobileBeforeRetry = null;
+    if (streamEdit || prefs.profile !== 'saver' || prefs.codec !== 'H264') mobileRetries.delete(display.id);
+    const mobileBeforeRetry = mobileRetries.get(display.id);
     try {
       localStorage.setItem(prefKey(), JSON.stringify(mobileBeforeRetry ? { ...prefs, ...mobileBeforeRetry } : prefs));
     } catch {}
@@ -372,14 +380,21 @@ function startViewer() {
     const prevPrefs = prefs;
     const prevDisplay = display;
     const prevPortrait = display && display.pixelHeight > display.pixelWidth;
-    mobileBeforeRetry = null;
     display = next;
     syncCursorBaked();
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     Object.assign(prefs, quality);
-    prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
+    const retry = mobileRetries.get(display.id);
+    if (retry) {
+      // Respect an explicit change from another tab or a host codec change.
+      const canRetry = hostCodecs.length === 0 || hostCodecs.includes('H264');
+      if (prefs.profile === 'mobile' && prefs.codec === retry.codec && canRetry)
+        applyH264Retry();
+      else mobileRetries.delete(display.id);
+    }
+    prefs.fps = streamMode(prefs).fps;
     localStorage.setItem('tailremote.lastDisplay', display.id);
     const path = '/display/' + encodeURIComponent(display.id);
     if (push) history.pushState(null, '', path);
@@ -528,13 +543,9 @@ function startViewer() {
     resetStartupRecovery();
     resetHevcAutoFallback();
     if (prefs.profile === 'mobile') {
-      mobileBeforeRetry = { ...preset('mobile'), fps: prefs.fps, codec: prefs.codec };
+      mobileRetries.set(display.id, { ...preset('mobile'), fps: prefs.fps, codec: prefs.codec });
     }
-    prefs.codec = 'H264';
-    Object.assign(prefs, preset('saver'));
-    // Data Saver normally allows the viewer limit (up to 4K on touch).
-    // Retry at a smaller size when a phone is having trouble decoding.
-    if (mobileBeforeRetry) prefs.resolution = 720;
+    applyH264Retry();
     prefs.fps = streamMode(prefs).fps;
     save();
     refreshBadges();
