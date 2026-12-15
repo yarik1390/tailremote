@@ -62,16 +62,18 @@ async function cachedDecodingCheck(key, video, predicate) {
   return ok;
 }
 
+// RFC 7798 defaults to Main profile, Main tier and a single RTP stream.
+function hevcParams(fields) {
+  const fmtp = new Map(fields.toLowerCase().split(';').map((field) => field.trim().split('=')));
+  if ((fmtp.get('profile-id') ?? '1') !== '1' ||
+      (fmtp.get('tier-flag') ?? '0') !== '0' ||
+      (fmtp.get('tx-mode') ?? 'srst') !== 'srst') return null;
+  return fmtp;
+}
+
 function hasCompatibleHEVC(receiverCodecs) {
   for (const { mimeType, sdpFmtpLine = '' } of receiverCodecs) {
-    if (mimeType.toLowerCase() !== 'video/h265') continue;
-    const fmtp = new Map(sdpFmtpLine.toLowerCase().split(';').map((field) => field.trim().split('=')));
-    // RFC 7798 defaults: Main profile, Main tier, single RTP stream.
-    if ((fmtp.get('profile-id') ?? '1') === '1' &&
-        (fmtp.get('tier-flag') ?? '0') === '0' &&
-        (fmtp.get('tx-mode') ?? 'srst') === 'srst') {
-      return true;
-    }
+    if (mimeType.toLowerCase() === 'video/h265' && hevcParams(sdpFmtpLine)) return true;
   }
   return false;
 }
@@ -122,12 +124,56 @@ export async function supportsEfficientHEVC(hostCodecs, receiverCodecs, display,
   return w * h >= minAcceptablePixels;
 }
 
-function applyH264LevelUpgrades(sdp, replacements) {
+const h264Mode1Fmtp = /^a=fmtp:(\d+)\s+(?:[^;]*;)*\s*packetization-mode=1(?=\s*(?:;|$))/i;
+const h264ProfileLevelId = /((?:^a=fmtp:\d+\s+|;\s*)profile-level-id=)((?:4200|42e0|4d00|4d40|640c|6400)[0-9a-f]{2})(?=\s*(?:;|$))/i;
+
+function h264Payloads(sdp) {
+  return new Set([...sdp.matchAll(/^a=rtpmap:(\d+)\s+H264\/90000\b/gim)].map((m) => m[1]));
+}
+
+function offeredH264Profiles(sdp, pts = h264Payloads(sdp)) {
+  const ids = new Set();
+  for (const line of sdp.split('\r\n')) {
+    if (!pts.has(h264Mode1Fmtp.exec(line)?.[1])) continue;
+    const id = h264ProfileLevelId.exec(line)?.[2];
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+// Only called when Automatic already selected efficient HEVC. Use the SDP the
+// browser accepted, since it may have rejected a higher H.264 decoder level.
+export function mobileCodecPreference(sdp, display, fps, hevcLevel) {
+  const hevc = hevcLevels.find(([level]) => level === hevcLevel);
+  if (!hevc) return 'H265';
+  const { pixelWidth: w, pixelHeight: h } = display;
+  if (w * h <= hevc[1] && w * h * fps <= hevc[2] && Math.max(w, h) <= Math.sqrt(hevc[1] * 8))
+    return 'H265';
+  // Match TailRTC's High > Main > Constrained Baseline > Baseline order, then level.
+  let bestRank = 0, bestLevel = 0;
+  for (const id of offeredH264Profiles(sdp)) {
+    const rank = id.startsWith('64') ? 4 : /^4d/i.test(id) ? 3 : /^42e0/i.test(id) ? 2 : 1;
+    const level = parseInt(id.slice(-2), 16);
+    if (rank > bestRank || (rank === bestRank && level > bestLevel)) {
+      bestRank = rank;
+      bestLevel = level;
+    }
+  }
+  // Neither codec may reach the requested size. A 1080p H.264 stream still
+  // preserves more text detail than a 744p HEVC stream on a 1440p display.
+  const h264 = levels.findLast(([level]) => level <= bestLevel);
+  if (!h264) return 'H265';
+  const [hw, hh] = fittedSize(w, h, fps, 16, h264[1], h264[2]);
+  const [ew, eh] = fittedSize(w, h, fps, 1, hevc[1], hevc[2], Math.sqrt(hevc[1] * 8));
+  return hw * hh > ew * eh ? 'H264' : 'H265';
+}
+
+function applyH264LevelUpgrades(sdp, pts, replacements) {
   if (!replacements.size) return sdp;
   return sdp.split('\r\n').map((line) =>
-    line.startsWith('a=fmtp:') && line.includes('packetization-mode=1') ?
-      line.replace(/profile-level-id=([0-9a-f]{6})\b/i,
-        (original, id) => replacements.has(id) ? 'profile-level-id=' + replacements.get(id) : original) : line
+    pts.has(h264Mode1Fmtp.exec(line)?.[1]) ?
+      line.replace(h264ProfileLevelId,
+        (original, prefix, id) => replacements.has(id) ? prefix + replacements.get(id) : original) : line
   ).join('\r\n');
 }
 
@@ -136,14 +182,13 @@ function applyHEVCLevelUpgrade(sdp, h265PTs, verifiedLevel) {
   return sdp.split('\r\n').map((line) => {
     const match = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
     if (!match || !h265PTs.has(match[1])) return line;
-    const fmtp = new Map(match[2].toLowerCase().split(';').map((field) => field.trim().split('=')));
-    if ((fmtp.get('profile-id') ?? '1') !== '1' ||
-        (fmtp.get('tier-flag') ?? '0') !== '0' ||
-        (fmtp.get('tx-mode') ?? 'srst') !== 'srst') {
-      return line;
-    }
-    const currentLevel = Number(fmtp.get('level-id') ?? 93);
+    const fmtp = hevcParams(match[2]);
+    if (!fmtp) return line;
+    const currentLevel = Number(fmtp.get('max-recv-level-id') ?? fmtp.get('level-id') ?? 93);
     if (verifiedLevel <= currentLevel) return line;
+    if (fmtp.has('max-recv-level-id')) {
+      return line.replace(/\bmax-recv-level-id=\d+\b/i, 'max-recv-level-id=' + verifiedLevel);
+    }
     if (/\blevel-id=\d+\b/i.test(line)) {
       return line.replace(/\blevel-id=\d+\b/i, 'level-id=' + verifiedLevel);
     }
@@ -163,6 +208,7 @@ export async function setViewerOffer(pc, display, fps, codec) {
 
   const { pixelWidth: width, pixelHeight: height } = display;
   const replacements = new Map();
+  const h264PTs = wantH264 ? h264Payloads(offer.sdp) : new Set();
   let h264Work = Promise.resolve();
   if (wantH264) {
     const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
@@ -171,10 +217,12 @@ export async function setViewerOffer(pc, display, fps, codec) {
     const targetLevel = levels[maxIdx][0];
 
     // Chrome's default H.264 offer advertises 720p30 even on 4K60 hardware.
-    // Check the actual decoder for each H.264 profile shared with VideoToolbox.
-    const profileIDs = new Set([...offer.sdp.matchAll(/profile-level-id=((?:42e0|640c|6400)[0-9a-f]{2})\b/gi)]
-      .map((m) => m[1]));
+    // Probe each offered profile that the host can negotiate in packetization mode 1.
+    const profileIDs = offeredH264Profiles(offer.sdp, h264PTs);
+    // Baseline is only selected when the higher-ranked profiles are absent.
+    const hasPreferred = [...profileIDs].some((id) => !id.startsWith('4200'));
     h264Work = Promise.all([...profileIDs].map(async (id) => {
+      if (hasPreferred && id.startsWith('4200')) return;
       const currentLevel = parseInt(id.slice(-2), 16);
       if (currentLevel >= targetLevel) return;
       for (let i = maxIdx; i >= 0; i--) {
@@ -205,30 +253,40 @@ export async function setViewerOffer(pc, display, fps, codec) {
 
   const [, verifiedHEVCLevel] = await Promise.all([h264Work, hevcWork]);
 
-  const sdpWithH264 = applyH264LevelUpgrades(offer.sdp, replacements);
-  const sdpWithBoth = applyHEVCLevelUpgrade(sdpWithH264, h265PTs, verifiedHEVCLevel);
+  const sdpWithH264 = applyH264LevelUpgrades(offer.sdp, h264PTs, replacements);
+  const sdpWithHEVC = applyHEVCLevelUpgrade(offer.sdp, h265PTs, verifiedHEVCLevel);
+  const sdpWithBoth = sdpWithHEVC === offer.sdp ? sdpWithH264
+    : applyH264LevelUpgrades(sdpWithHEVC, h264PTs, replacements);
 
-  if (sdpWithBoth === offer.sdp) {
-    await pc.setLocalDescription(offer);
-    return { hevcLevel: verifiedHEVCLevel };
-  }
-
-  try {
-    await pc.setLocalDescription({ type: offer.type, sdp: sdpWithBoth });
-  } catch (error) {
-    // Browsers that forbid configuring fmtp through the SDP use their own offer.
-    if (error.name !== 'InvalidModificationError') throw error;
-    if (sdpWithBoth !== sdpWithH264 && sdpWithH264 !== offer.sdp) {
-      try {
-        await pc.setLocalDescription({ type: offer.type, sdp: sdpWithH264 });
-        return { hevcLevel: verifiedHEVCLevel };
-      } catch (h264Error) {
-        if (h264Error.name !== 'InvalidModificationError') throw h264Error;
-      }
+  // A browser can reject one edit while accepting the other. Try each
+  // distinct change once and propagate errors unrelated to SDP editing.
+  const variants = new Set([sdpWithBoth, sdpWithH264, sdpWithHEVC]);
+  variants.delete(offer.sdp);
+  let accepted = offer.sdp;
+  for (const sdp of variants) {
+    try {
+      await pc.setLocalDescription({ type: offer.type, sdp });
+      accepted = sdp;
+      break;
+    } catch (error) {
+      if (error.name !== 'InvalidModificationError') throw error;
     }
-    await pc.setLocalDescription(offer);
   }
-  return { hevcLevel: verifiedHEVCLevel };
+  if (accepted === offer.sdp) await pc.setLocalDescription(offer);
+  if (!verifiedHEVCLevel || !h265PTs.size) return { hevcLevel: null };
+
+  // Windows can use an out-of-band level to override the SDP. Never pass a
+  // rejected upgrade through that path. The receiver limit takes precedence.
+  let receiveLevel = 0;
+  for (const line of (pc.localDescription?.sdp ?? accepted).split('\r\n')) {
+    const match = /^a=fmtp:(\d+)\s+(.*)$/i.exec(line);
+    if (!match || !h265PTs.has(match[1])) continue;
+    const fmtp = hevcParams(match[2]);
+    if (!fmtp) continue;
+    const level = Number(fmtp.get('max-recv-level-id') ?? fmtp.get('level-id') ?? 93);
+    if (hevcLevels.some(([id]) => id === level)) receiveLevel = Math.max(receiveLevel, level);
+  }
+  return { hevcLevel: Math.min(verifiedHEVCLevel, receiveLevel || 93) };
 }
 
 // Video playout hints now use the same WebRTC sample as the stats HUD.

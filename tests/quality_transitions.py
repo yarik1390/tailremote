@@ -125,8 +125,11 @@ window.fetch = async (input, init = {}) => {
 """
 
 
-def open_viewer(browser, legacy=False):
-    context = browser.new_context(viewport=dict(width=1440, height=900))
+def open_viewer(browser, legacy=False, phone=False):
+    options = dict(viewport=dict(width=1440, height=900))
+    if phone:
+        options = dict(viewport=dict(width=390, height=844), has_touch=True, is_mobile=True, device_scale_factor=2)
+    context = browser.new_context(**options)
     page = context.new_page()
     page.set_default_timeout(12000)
     errors = []
@@ -147,13 +150,32 @@ def open_viewer(browser, legacy=False):
 
     context.route('**/*', route)
     page.add_init_script(FIXTURE + '\n' + TRANSITIONS + ('\nwindow.legacy = true;' if legacy else ''))
-    page.goto('https://viewer.test/')
+    page.goto('https://viewer.test/display/two' if phone else 'https://viewer.test/')
     page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
     return context, page, errors
 
 
 def click(page, selector):
     page.locator(selector).first.evaluate('element => element.click()')
+
+
+def mobile_display_sizes(browser):
+    context, page, errors = open_viewer(browser, phone=True)
+    try:
+        assert page.evaluate('offers[0].displayID === "two" && offers[0].fps === 30')
+        click(page, '#displayButton')
+        click(page, '#panel >> text=Desktop')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[1].displayID === "one" && offers[1].maxHeight === 1440')
+        assert page.evaluate('!applied.some(([action]) => action === "display")')
+        click(page, '#displayButton')
+        click(page, '#panel >> text=Side')
+        page.wait_for_function('applied.some(([action]) => action === "display")')
+        assert page.evaluate('offers.length === 2 && location.pathname === "/display/two"')
+        assert not errors, errors
+        print('PASS: Mobile renegotiates for a larger display and reuses the session on return')
+    finally:
+        context.close()
 
 
 def manual_bitrate_during_display_request(browser):
@@ -368,6 +390,8 @@ def clarity_survives_manual_settings(browser):
         click(page, '#qualityButton')
         page.select_option('#qualityProfile', 'clarity')
         page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[1].fps === 30 && offers[1].maxBitrateMbps === 3')
+        assert page.input_value('#qualityCap') == '35'
         assert page.input_value('#qualityAdapt') == 'keep'
         page.select_option('#qualityCap', '16')
         page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 16')
@@ -414,6 +438,7 @@ if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=CHROME, headless=True)
         try:
+            mobile_display_sizes(browser)
             manual_bitrate_during_display_request(browser)
             new_session_details_ignore_old_stats(browser)
             shared_measurements_and_deadlines(browser)

@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Preview 2.1.0-adaptive.6 · 15 December 2026 · Windows x64
+Preview 2.1.0-adaptive.8 · 15 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -16,7 +16,19 @@ The allowlist is an extra device restriction. An approved peer can control the d
 
 Use Quit from the tray to stop access. Closing the panel can leave the host running. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
 
-## What changed in Preview 6
+## What changed in Preview 8
+
+- **Mobile** now requests up to 2560×1440 or 1440×2560 at 30 fps. This keeps small labels readable when you pinch to zoom. The ceiling stays at 5 Mbps. A larger image can still use more data and decoder power. For a smaller stream, change the size to 720p in **Stream** and the viewer saves it as Custom.
+- The H.264 sender now omits an optional leading access unit delimiter when it sits immediately before the sequence parameter set. Sending the size information first fixes a 640×480 crop reproduced in Android WebView with a Windows NVIDIA encoder.
+- Reload the viewer after updating the host. A saved Mobile preset gets the new size automatically. Custom, Maxxing and Data Saver retain their settings. Check the actual video dimensions in **Stream**. A 1080p desktop still sends at most 1080p.
+- While zoomed in, a live resolution change on the same display and stream keeps the visible area steady when the aspect ratio stays the same. Rotating the device or changing displays still triggers a new fit.
+- The viewer checks H.264 Main decoder levels alongside High and Constrained Baseline. It also checks Baseline on devices that offer only that profile. Mobile with Automatic selected compares the sizes available from H.264 and efficient HEVC. It favors the higher resolution and keeps HEVC for ties. If a browser rejects an upgrade, the viewer can still try the other codec separately.
+- Switching to Mobile Auto or moving it to a larger display can briefly reconnect the viewer to check the decoder limits. On Mobile, **Try H.264 (Low Bitrate)** temporarily requests up to 720p at 30 fps and 3 Mbps. Reloading returns to the saved Mobile settings unless you explicitly change your stream preferences.
+- **Desktop Clarity** and **Mobile** now start at up to 3 Mbps. This reduces the opening burst on a slow link.
+- On NVIDIA hardware, Windows tunes H.264 streams opened at 30 fps, at least 900 pixels on the shorter side and at least 3 Mbps. It requests a minimum quantizer of 17 and a periodic keyframe every 1,800 frames (one minute at 30 fps). Recovery requests still force a keyframe on the next submitted frame. A congested sender can wait for older video packets to drain before sampling the desktop again, for up to one second since the previous frame.
+- These streams use the driver's constant bitrate mode with a target that follows congestion control. This avoids an NVIDIA Media Foundation behavior where the initial peak limit can stay in effect after a live change. A live 60 to 30 fps change reopens the encoder when the same size and bitrate conditions hold. A still frame can use the unused time between captures to refine text while the transport continues pacing packets.
+
+## Changes in Previews 6 and 7
 
 - Windows packages combine the viewer scripts into one file. The browser starts measuring refresh rate as it loads the page. A physical display below 82 Hz or a profile capped at 60 fps or less can start streaming before measurement finishes.
 - The Stream panel shows measured resolution, decoded frames per second and received bitrate above the current limits. The panel and the stats overlay share the same measurements. Open Advanced for the encoder, decoder and network path.
@@ -40,7 +52,7 @@ Use Quit from the tray to stop access. Closing the panel can leave the host runn
 | Profile | Suggested use | Maximum image | FPS limit | Windows Mbps limit |
 | --- | --- | --- | ---: | ---: |
 | Smart Quality | Default desktop and tablet | 1440p | 90 | 35 |
-| Mobile | Default phone, cellular data | 720p | 30 | 5 |
+| Mobile | Default phone, pinch to read text | 1440p | 30 | 5 |
 | Office | Work over Wi-Fi or WAN | 1080p | 60 | 16 |
 | Balanced | General use | 1440p | 60 | 28 |
 | Ultra Smooth | Motion and scrolling | 1440p | 120 | 45 |
@@ -53,7 +65,7 @@ Use Quit from the tray to stop access. Closing the panel can leave the host runn
 
 Limits are requests. The display, browser, codec, GPU and congestion control determine delivery. Profiles do not resize the physical monitor. A change to the requested image bounds renegotiates video and can briefly interrupt the stream. Frame and bitrate changes normally apply live. Edits create a Custom profile saved in this browser per display. Existing Maxxing and Data Saver choices are retained. The toolbar indicates the configured frame limit, while the stats overlay shows measured FPS.
 
-Smart Quality starts at up to 3 Mbps. Two consecutive healthy samples of active video unlock its 35 Mbps ceiling. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
+Smart Quality, Desktop Clarity and Mobile start at up to 3 Mbps. Two consecutive healthy samples of active video can lift that limit to 35 Mbps for Smart Quality and Desktop Clarity or 5 Mbps for Mobile. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
 
 With adaptation on, two consecutive samples of high loss, high jitter, extra delay accompanied by loss or jitter, or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or sustained congestion lower those limits to 2 Mbps and 30 FPS. Moderate loss on a longer, stable route can retain 60 FPS.
 
@@ -96,7 +108,7 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.6 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.1.0-adaptive.8 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/*.test.mjs
@@ -116,4 +128,4 @@ python tests/package_adaptive.py
 python scripts/package-adaptive.py --stage-web dist/preview-web
 ```
 
-The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.6`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.1.0.6-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.1.0.6`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.8`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.1.0.8-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.1.0.8`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

@@ -1,4 +1,4 @@
-import { initialBudget, nextQualityRevision, bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
+import { initialBudget, needsMobileOffer, nextQualityRevision, bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
 import { api, isNetworkError } from './api.js';
 import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { t } from './i18n.js';
@@ -555,11 +555,11 @@ export function installPanels({
   function applyQuality(next) {
     const prefs = getPrefs();
     if (!prefs) return;
-    const renegotiate = next.resolution !== prefs.resolution;
+    const renegotiate = next.resolution !== prefs.resolution || needsMobileOffer(prefs, next);
     Object.assign(prefs, next);
     resetQuality(getCurrent(), prefs);
     prefs.fps = lastMode.fps;
-    save();
+    save({ streamEdit: true });
     refreshBadges();
     syncQualityUi?.();
     if (renegotiate) connect();

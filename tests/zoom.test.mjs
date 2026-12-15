@@ -23,6 +23,7 @@ function createHarness({ stageRect = { left: 0, top: 0, width: 412, height: 915 
   const video = {
     videoWidth,
     videoHeight,
+    srcObject: {},
     style: {},
     classList: {
       add: (c) => classes.add(c),
@@ -34,6 +35,7 @@ function createHarness({ stageRect = { left: 0, top: 0, width: 412, height: 915 
 
   globalThis.window = {
     devicePixelRatio: dpr,
+    location: { pathname: '/display/first' },
     addEventListener: (type, fn) => add(windowListeners, type, fn),
   };
   globalThis.ResizeObserver = class {
@@ -78,6 +80,109 @@ function createHarness({ stageRect = { left: 0, top: 0, width: 412, height: 915 
     },
   };
 }
+
+function assertNear(actual, expected) {
+  assert.ok(Math.abs(actual - expected) < 1e-6, `expected ${actual} to be near ${expected}`);
+}
+
+for (const { name, native, reduced } of [
+  { name: 'landscape', native: [2560, 1440], reduced: [1920, 1080] },
+  { name: 'even-rounded portrait', native: [1440, 2562], reduced: [1080, 1920] },
+]) {
+  test(`preserves panned zoom and input coordinates across live ${name} resizes`, () => {
+    const h = createHarness({
+      stageRect: { left: 16, top: 32, width: 520, height: 730 },
+      videoWidth: native[0],
+      videoHeight: native[1],
+    });
+    h.view.zoomAt(2.5, { x: 276, y: 397 });
+    h.view.panBy(-82, -35);
+    const before = h.focalPoint();
+    const width = h.view.frame.width;
+
+    for (const [w, height] of [reduced, native]) {
+      h.setVideoSize(w, height);
+      const { frame, scale } = h.view;
+      const point = h.focalPoint();
+      assertNear(frame.width, width);
+      assertNear(point.u, before.u);
+      assertNear(point.v, before.v);
+      // Input uses the same bounds as the video element, even after encoder rounding.
+      assertNear(frame.height / frame.width, height / w);
+      assertNear(frame.width, parseFloat(h.video.style.width) * scale);
+      assertNear(frame.height, parseFloat(h.video.style.height) * scale);
+    }
+  });
+}
+
+test('preserves active zoom above the zoom limit of the smaller stream', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 1 });
+  h.view.zoomAt(11, { x: 206, y: 457.5 });
+  assert.equal(h.view.scale, 11);
+  const width = h.view.frame.width;
+
+  h.setVideoSize(1920, 1080);
+  assertNear(h.view.frame.width, width);
+  h.triggerWindowResize();
+  h.view.panBy(-80, -40);
+  assertNear(h.view.frame.width, width);
+
+  h.setVideoSize(0, 0, 'emptied');
+  h.setVideoSize(1920, 1080);
+  assertNear(h.view.frame.width, 1920 * 2);
+});
+
+test('preserves keyboard reveal across a live resize and restores panned zoom on dismiss', () => {
+  const h = createHarness({ videoWidth: 1440, videoHeight: 2562 });
+  h.view.zoomAt(3, { x: 206, y: 457.5 });
+  h.view.panBy(-83, 0);
+  const beforeKeyboard = h.focalPoint();
+  const width = h.view.frame.width;
+  h.view.setKeyboardInset(340, 620);
+  const revealed = h.focalPoint();
+  assert.ok(revealed.v > beforeKeyboard.v);
+
+  h.setVideoSize(1080, 1920);
+  assertNear(h.focalPoint().v, revealed.v);
+  assertNear(h.view.frame.width, width);
+  assert.ok(h.video.classList.contains('kb-pan'));
+
+  h.view.setKeyboardInset(0);
+  assertNear(h.focalPoint().u, beforeKeyboard.u);
+  assertNear(h.focalPoint().v, beforeKeyboard.v);
+});
+
+test('retains pixel-density zoom across orientation, display and media source changes', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440 });
+  h.view.zoomAt(3, { x: 206, y: 457.5 });
+  const width = h.view.frame.width;
+
+  h.setVideoSize(2048, 1536);
+  assertNear(h.view.frame.width, width * 2048 / 2560);
+
+  h.setVideoSize(1440, 2560);
+  assertNear(h.view.frame.width, width * 1440 / 2560);
+
+  window.location.pathname = '/display/second';
+  h.setVideoSize(1080, 1920);
+  assertNear(h.view.frame.width, width * 1080 / 2560);
+
+  h.video.srcObject = {};
+  h.setVideoSize(960, 1706);
+  assertNear(h.view.frame.width, width * 960 / 2560);
+});
+
+test('retains pixel-density zoom when viewport or density changes', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 2 });
+  h.view.zoomAt(4, { x: 206, y: 457.5 });
+  const width = h.view.frame.width;
+
+  h.setStageRect({ left: 0, top: 0, width: 350, height: 670 });
+  assertNear(h.view.frame.width, width);
+  window.devicePixelRatio = 3;
+  h.setVideoSize(1920, 1080);
+  assertNear(h.view.frame.width, width * (1920 / 2560) * (2 / 3));
+});
 
 test('preserves scale and off-center focal point across transient 0x0 and emptied events', () => {
   const h = createHarness();

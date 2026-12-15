@@ -38,6 +38,10 @@ public:
     bool encodeNv12(const uint8_t* nv12, int64_t pts, bool key, const Packet& callback,
                     std::string* err = nullptr, bool isStaticSettle = false);
     void setBitrate(int bitrate);
+    bool needsFpsReopen(int fps, int bitrate) const {
+        return requiresFpsReopen(fps_, fps, nvencH264_, width_, height_, bitrate);
+    }
+    bool checkVideoQueue() const { return tuning_.checkVideoQueue; }
     const std::string& friendlyName() const { return friendlyName_; }
 
 private:
@@ -77,8 +81,9 @@ private:
     bool hasLastPts_ = false;
     bool async_ = false;
     bool software_ = false;
-    bool vbrRateControl_ = false;
-    bool nvencVbr_ = false;
+    bool intelVbr_ = false;
+    bool nvencH264_ = false;
+    EncoderTuning tuning_{};
     bool providesSamples_ = false;
     bool pendingNeedInput_ = false;
     bool mfStarted_ = false;

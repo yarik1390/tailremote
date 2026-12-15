@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-An independent Windows x64 fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote). Smart Quality adapts to changing networks, Mobile limits data use, and Desktop Clarity keeps text at the selected resolution.
+An independent Windows x64 fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote). Smart Quality adapts to changing networks, Mobile supports pinch zoom at up to 1440p and 30 fps, and Desktop Clarity keeps text at the selected resolution.
 
 **[Setup and profiles](ADAPTIVE.md) · [Adaptive releases](https://github.com/yarik1390/tailremote/releases) · [Updating](ADAPTIVE.md#updates)**
 

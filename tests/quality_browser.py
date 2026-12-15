@@ -50,7 +50,7 @@ window.fetch = async (input, init={}) => {
   window.hostPeer?.close();
   clearInterval(window.draw);
   const peer = window.hostPeer = new RTCPeerConnection({iceServers:[]});
-  const canvas = document.createElement('canvas');
+  const canvas = window.senderCanvas = document.createElement('canvas');
   canvas.width=640; canvas.height=360;
   const ctx=canvas.getContext('2d');
   window.draw=setInterval(()=>{
@@ -67,6 +67,38 @@ window.fetch = async (input, init={}) => {
   return json({sessionID:'local-'+offers.length,sdp:peer.localDescription.sdp});
 };
 """
+
+def check_phone_zoom(page):
+    """Keep the same desktop area in view through an actual WebRTC frame resize."""
+    page.wait_for_function('document.querySelector("#screen").style.width')
+    page.evaluate("""() => {
+      const stage = document.querySelector('#stage');
+      const video = document.querySelector('#screen');
+      window.videoRect = () => {
+        const {x,y,width,height} = video.getBoundingClientRect();
+        return [x,y,width,height];
+      };
+      const [x,y,w,h] = videoRect();
+      const fire = (type,span) => {
+        const touches = span ? [-1,1].map((sign,identifier) =>
+          new Touch({identifier, target:stage, clientX:x+w*0.4+sign*span/2, clientY:y+h*0.4})) : [];
+        stage.dispatchEvent(new TouchEvent(type,{touches,targetTouches:touches,
+          changedTouches:touches,bubbles:true,cancelable:true}));
+      };
+      fire('touchstart',60);
+      fire('touchmove',270);
+      fire('touchend',0);
+    }""")
+    zoomed = page.evaluate('videoRect()')
+    assert zoomed[2] > page.viewport_size['width'] * 4
+    for w, h in ((480, 270), (640, 360)):
+        page.evaluate('([w,h]) => { senderCanvas.width=w; senderCanvas.height=h; }', [w, h])
+        page.wait_for_function('w => document.querySelector("#screen").videoWidth === w', arg=w)
+        current = page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => '
+                                'requestAnimationFrame(() => resolve(videoRect()))))')
+        assert all(abs(a - b) <= 1 for a, b in zip(current, zoomed)), (current, zoomed)
+    assert page.evaluate('offers.length === 1')
+
 
 def check(browser, phone):
     viewport = dict(width=390, height=844) if phone else dict(width=1440, height=900)
@@ -96,13 +128,20 @@ def check(browser, phone):
         page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
         expected = 'mobile' if phone else 'smart'
         start = page.evaluate('offers[0]')
-        assert start['maxBitrateMbps'] == (5 if phone else 3), start.keys()
-        assert start['maxWidth'] == (1280 if phone else 2560)
+        assert start['maxBitrateMbps'] == 3, start.keys()
+        assert (start['maxWidth'], start['maxHeight']) == (2560, 1440)
+        if phone:
+            assert start['fps'] == 30
+            page.wait_for_function('changes.some(c => c.maxBitrateMbps === 5)', timeout=9000)
+            check_phone_zoom(page)
         page.evaluate('document.querySelector("#qualityButton").click()')
         assert page.input_value('#qualityProfile') == expected
         assert page.locator('#qualityCap option').last.get_attribute('value') == '100'
         assert page.evaluate('panelContent.scrollWidth <= panelContent.clientWidth + 1')
-        if not phone:
+        if phone:
+            assert page.input_value('#qualityCap') == '5'
+            assert page.input_value('#qualitySize') == '1440'
+        else:
             page.wait_for_function('changes.some(c => c.maxBitrateMbps === 35)', timeout=9000)
             assert page.input_value('#qualityCap') == '35'
             assert page.evaluate('attempts.length===2 && attempts[1].time-attempts[0].time >= 950')
@@ -142,6 +181,48 @@ def check(browser, phone):
         page.select_option('#qualityProfile','saver')
         page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
         assert page.evaluate('offers[1].maxBitrateMbps === 3 && offers[1].fps === 30')
+        if phone:
+            page.evaluate("""localStorage.setItem('tailremote.display.one', JSON.stringify({
+              profile:'mobile', fpsLimit:30, bitrate:5, resolution:720, adaptive:true
+            }))""")
+            page.reload()
+            page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+            assert page.evaluate('offers[0].maxWidth === 2560 && offers[0].maxBitrateMbps === 3')
+            # A user-triggered low-rate retry must not replace the saved Mobile
+            # preset. Follow it through a reload and a same-bounds profile change.
+            page.evaluate('document.querySelector("#fallbackH264Button").click()')
+            page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+            assert page.evaluate('offers[1].codec === "H264" && offers[1].maxBitrateMbps === 3')
+            # A decoder struggling with 1440p must not get a larger 4K retry.
+            assert page.evaluate('offers[1].maxWidth === 1280 && offers[1].maxHeight === 720'), page.evaluate(
+                '[offers[1].maxWidth, offers[1].maxHeight]')
+            page.evaluate('document.querySelector("#qualityButton").click()')
+            assert page.input_value('#qualitySize') == '720'
+            assert page.evaluate("""() => {
+              const saved = JSON.parse(localStorage.getItem('tailremote.display.one'));
+              return saved.profile === 'mobile' && saved.codec === 'auto' &&
+                saved.bitrate === 5 && saved.resolution === 1440;
+            }""")
+            page.reload()
+            page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+            assert page.evaluate('offers[0].maxWidth === 2560 && !offers[0].codec')
+            page.evaluate('document.querySelector("#qualityButton").click()')
+            page.select_option('#qualityProfile', 'balanced')
+            page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 28')
+            page.select_option('#qualityProfile', 'mobile')
+            page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+            assert page.evaluate('offers[1].maxWidth === 2560 && offers[1].fps === 30 && !offers[1].codec')
+            page.reload()
+            page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+            page.evaluate('document.querySelector("#qualityButton").click()')
+            page.select_option('#qualitySize', '720')
+            page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+            page.reload()
+            page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+            assert page.evaluate('offers[0].maxWidth === 1280 && offers[0].maxHeight === 720')
+            page.evaluate('document.querySelector("#qualityButton").click()')
+            assert page.input_value('#qualityProfile') == 'custom'
+            assert page.input_value('#qualitySize') == '720'
         assert not errors, errors
         print(expected, 'PASS: video, live controls, bounds, profile persistence, saver')
     except Exception:

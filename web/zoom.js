@@ -1,6 +1,7 @@
 // Only the video moves. The same cached rectangle maps local input to the remote desktop.
 export function createZoom(stage, video) {
   let viewport, frame, baseWidth, baseHeight, savedZoom = null;
+  let stream, displayPath;
   let scale = 1,
     maxScale = 1,
     dpr = 1,
@@ -47,8 +48,8 @@ export function createZoom(stage, video) {
 
   let onChange = null;
 
-  function place(requested, u, v, point) {
-    scale = Math.max(1, Math.min(maxScale, requested));
+  function place(nextScale, u, v, point) {
+    scale = nextScale;
     const width = baseWidth * scale;
     const height = baseHeight * scale;
     const x = offset(point.x - viewport.left - u * width, viewport.width, width);
@@ -74,14 +75,31 @@ export function createZoom(stage, video) {
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   }
 
+  function resetFrame() {
+    frame = null;
+    scale = maxScale = 1;
+    onChange?.();
+  }
+
   function measure() {
     const next = stage.getBoundingClientRect();
-    if (!next.width || !next.height || !video.videoWidth || !video.videoHeight) {
-      frame = null;
-      scale = maxScale = 1;
-      onChange?.();
+    const { videoWidth: width, videoHeight: height, srcObject: nextStream } = video;
+    if (!next.width || !next.height || !width || !height) {
+      resetFrame();
       return;
     }
+    const nextDpr = window.devicePixelRatio;
+    // The viewer updates this path when it switches displays, even on the same stream.
+    const nextDisplayPath = window.location?.pathname;
+    const sameView = frame && nextStream === stream && nextDisplayPath === displayPath &&
+      nextDpr === dpr && next.left === viewport.left && next.top === viewport.top &&
+      next.width === viewport.width && next.height === viewport.height;
+    if (sameView && width === sourceWidth && height === sourceHeight) return;
+
+    // Allow two pixels of rounding error when comparing proportions at the smaller size.
+    const adaptiveResize = sameView && (width - height) * (sourceWidth - sourceHeight) >= 0 &&
+      Math.abs(width * sourceHeight - height * sourceWidth) <
+        2 * Math.max(width, height, sourceWidth, sourceHeight);
     let u = 0.5,
       v = 0.5,
       pixelRatio = 0;
@@ -92,26 +110,34 @@ export function createZoom(stage, video) {
       pixelRatio = scale > 1 ? (frame.width / sourceWidth) * dpr : 0;
     } else if (
       savedZoom &&
-      savedZoom.sourceWidth === video.videoWidth &&
-      savedZoom.sourceHeight === video.videoHeight
+      savedZoom.sourceWidth === width &&
+      savedZoom.sourceHeight === height
     ) {
       ({ u, v, pixelRatio } = savedZoom);
     } else {
       savedZoom = null;
     }
     viewport = next;
-    dpr = window.devicePixelRatio;
-    sourceWidth = video.videoWidth;
-    sourceHeight = video.videoHeight;
-    const fit = Math.min(next.width / sourceWidth, next.height / sourceHeight);
+    dpr = nextDpr;
+    sourceWidth = width;
+    sourceHeight = height;
+    stream = nextStream;
+    displayPath = nextDisplayPath;
+    const fit = Math.min(next.width / width, next.height / height);
     // Allow generous pinch zoom on phones even in landscape or 1x streams.
     maxScale = Math.max(5, 2 / (fit * dpr));
-    baseWidth = sourceWidth * fit;
-    baseHeight = sourceHeight * fit;
+    baseWidth = width * fit;
+    baseHeight = height * fit;
     video.style.width = baseWidth + 'px';
     video.style.height = baseHeight + 'px';
-    clearKbPan();
-    place(pixelRatio ? pixelRatio / (fit * dpr) : 1, u, v, center(next));
+    if (!adaptiveResize) clearKbPan();
+    const nextScale = adaptiveResize && scale > 1
+      ? Math.max(1, frame.width / baseWidth)
+      : Math.max(1, Math.min(maxScale, pixelRatio / (fit * dpr)));
+    if (adaptiveResize && autoKbShiftY) {
+      autoKbShiftY *= (baseHeight * nextScale) / frame.height;
+    }
+    place(nextScale, u, v, center(next));
   }
 
   function zoomAt(requested, anchor, target = anchor) {
@@ -119,8 +145,10 @@ export function createZoom(stage, video) {
     clearKbPan();
     autoKbShiftY = 0;
     kbUserPanned = keyboardInset > 0;
+    // Let pinches start from the current zoom if a resize lowered the limit.
+    const pinchLimit = Math.max(maxScale, scale);
     place(
-      requested,
+      Math.max(1, Math.min(pinchLimit, requested)),
       (anchor.x - frame.left) / frame.width,
       (anchor.y - frame.top) / frame.height,
       target,
@@ -196,7 +224,7 @@ export function createZoom(stage, video) {
   };
   new ResizeObserver(measure).observe(stage);
   video.addEventListener('resize', measure);
-  video.addEventListener('emptied', measure);
+  video.addEventListener('emptied', resetFrame);
   window.addEventListener('resize', measure);
   function watchDensity() {
     const query = matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)');

@@ -19,13 +19,15 @@ VideoPipeline::VideoPipeline(Display display,
                              std::function<void(RECT)> onBoundsChanged,
                              std::function<void()> onFatalStop,
                              std::function<void(bool)> onCursorEmbedded,
-                             std::function<void(const char*)> onCursorShape)
+                             std::function<void(const char*)> onCursorShape,
+                             std::function<uint32_t()> pendingVideoPackets)
     : targetBitrate_(std::max(300000, initialBitrate)) {
     worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile, fitPolicy,
                             onPacket = std::move(onPacket),
                             onBoundsChanged = std::move(onBoundsChanged),
                             onFatalStop = std::move(onFatalStop),
                             onCursorEmbedded = std::move(onCursorEmbedded),
+                            pendingVideoPackets = std::move(pendingVideoPackets),
                             onCursorShape = std::move(onCursorShape)](std::stop_token stop) {
         Display currentDisplay = display;
         int consecutiveErrors = 0;
@@ -135,7 +137,6 @@ VideoPipeline::VideoPipeline(Display display,
                 std::unique_ptr<Encoder> encoder;
                 std::string implementation;
                 std::vector<std::string> failed;
-                int openedFps = 0;
                 int appliedBitrate = 0;
                 bool encoderIsSoftware = false;
 
@@ -174,7 +175,6 @@ VideoPipeline::VideoPipeline(Display display,
                         switchCv_.notify_all();
                         continue;
                     }
-                    openedFps = initFps;
                     appliedBitrate = initRate;
                     encoderIsSoftware = (desktop->texture() == nullptr);
                     {
@@ -246,6 +246,19 @@ VideoPipeline::VideoPipeline(Display display,
                             recreateRequested = true;
                             break;
                         }
+                        // A large 30 fps NVENC keyframe can take longer to send than
+                        // the pacer's stale-frame deadline. Capture a fresh desktop
+                        // after the queue drains, leaving recovery requests pending.
+                        // Stop and requested display changes are checked on each pass.
+                        // DXGI changes are detected at the next capture, within 1 s.
+                        if (valid && pendingVideoPackets && fps == 30 && encoder && encoder->checkVideoQueue()) {
+                            const auto elapsed = std::chrono::steady_clock::now() - lastSent;
+                            if (shouldDeferCapture(pendingVideoPackets(), targetBitrate_.load(std::memory_order_relaxed),
+                                                   std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count())) {
+                                waitForStop(4);
+                                continue;
+                            }
+                        }
                         const bool kfPending = stats->forceKeyFrame.load(std::memory_order_relaxed);
                         const auto beforeCapture = std::chrono::steady_clock::now();
                         const auto frameInterval = std::chrono::microseconds(1000000 / fps);
@@ -306,7 +319,7 @@ VideoPipeline::VideoPipeline(Display display,
                         if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
                             const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
-                            if (encoder && (fps > openedFps || fps * 2 < openedFps || encoderIsSoftware != desktop->isSoftwareCapture())) {
+                            if (encoder && (encoder->needsFpsReopen(fps, rate) || encoderIsSoftware != desktop->isSoftwareCapture())) {
                                 encoder.reset();
                                 failed.clear();
                             }
@@ -322,7 +335,6 @@ VideoPipeline::VideoPipeline(Display display,
                                 if (!encoder) {
                                     encOk = false;
                                 } else {
-                                    openedFps = fps;
                                     appliedBitrate = rate;
                                     encoderIsSoftware = (desktop->texture() == nullptr);
                                     key = true;

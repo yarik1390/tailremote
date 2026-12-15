@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { captureBounds, initialBudget, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
+import { captureBounds, initialBudget, needsMobileOffer, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
 
 test('new phones and desktops start with appropriate caps, existing choices migrate', () => {
   assert.equal(restoreQuality({}, true).profile, 'mobile');
@@ -14,6 +14,41 @@ test('new phones and desktops start with appropriate caps, existing choices migr
     preset('custom'));
   const valid = {...preset('custom'), bitrate: 1, resolution: 720, adaptive: true, fpsLimit: 90};
   assert.deepEqual(restoreQuality(valid, true), valid);
+});
+
+test('Mobile rechecks decoder size and codec only when the previous offer may limit it', () => {
+  const balanced = { ...preset('balanced'), codec: 'auto' };
+  const mobile = { ...preset('mobile'), codec: 'auto' };
+  const small = { pixelWidth: 1920, pixelHeight: 1080 };
+  const large = { pixelWidth: 2560, pixelHeight: 1440 };
+  assert.equal(needsMobileOffer(balanced, mobile), true);
+  assert.equal(needsMobileOffer({ ...balanced, codec: 'H264' }, mobile), false);
+  assert.equal(needsMobileOffer(mobile, mobile), false);
+  assert.equal(needsMobileOffer(mobile, preset('custom')), false);
+  assert.equal(needsMobileOffer(mobile, mobile, small, large), true);
+  assert.equal(needsMobileOffer(mobile, mobile, large, small), false);
+  assert.equal(needsMobileOffer(balanced, balanced, small, large), false);
+});
+
+test('Mobile restores saved presets at higher detail without overriding explicit low settings', () => {
+  const p = restoreQuality({profile:'mobile', fpsLimit:30, bitrate:5, resolution:720}, true);
+  assert.deepEqual(p, restoreQuality({}, true));
+  assert.equal(p.resolution, 1440);
+  assert.equal(initialBudget(p), 3);
+  assert.deepEqual(streamLimits(p, rates), { fps:30, maxBitrateMbps:5, scale:100 });
+  assert.deepEqual(streamLimits(p, rates, 1), { fps:30, maxBitrateMbps:3, scale:100 });
+  assert.deepEqual(streamLimits(p, rates, 2), { fps:30, maxBitrateMbps:2, scale:100 });
+  assert.deepEqual(streamLimits(p, rates, 3), { fps:30, maxBitrateMbps:2, scale:75 });
+  const landscape = {pixelWidth:2560, pixelHeight:1440};
+  const portrait = {pixelWidth:1440, pixelHeight:2560};
+  assert.deepEqual(captureBounds(landscape, p.resolution, true, 412, 915, 2.625),
+    {maxWidth:2560, maxHeight:1440});
+  assert.deepEqual(captureBounds(portrait, p.resolution, true, 915, 412, 2.625),
+    {maxWidth:1440, maxHeight:2560});
+  const low = { ...preset('custom'), resolution:720, fpsLimit:30, bitrate:2, adaptive:true };
+  assert.deepEqual(restoreQuality(low, true), low);
+  assert.equal(initialBudget(low), 2);
+  assert.deepEqual(restoreQuality({profile:'saver'}, true), preset('saver'));
 });
 
 test('every profile respects negotiated FPS, bitrate range and manual settings', () => {
@@ -66,11 +101,25 @@ function path(profile = 'smart') {
   return (extra = {}, dt = 1000) => govern({now:now+=dt, pktsDelta:300, framesDroppedDelta:0,
     lossPct:0, rtt:120, jitter:3, ...extra}, profile);
 }
+test('Desktop Clarity probes the link while keeping its full-size 30 fps preset', () => {
+  const p = preset('clarity');
+  assert.equal(initialBudget(p), 3);
+  assert.equal(initialBudget({ ...p, bitrate:1 }), 1);
+  assert.equal(initialBudget({ ...p, adaptive:false }), 35);
+  assert.equal(initialBudget({ ...p, profile:'custom', bitrate:16 }), 16);
+  const next = path('clarity');
+  assert.equal(next({ decoded:false }).probing, true);
+  assert.equal(next().probing, true);
+  assert.equal(next().probing, false);
+  assert.deepEqual(streamLimits(p, [60]), { fps:30, maxBitrateMbps:35, scale:100 });
+  assert.deepEqual(streamLimits(p, [60], 3), { fps:30, maxBitrateMbps:2, scale:100 });
+});
+
 test('Smart starts cautiously, expands on clean traffic and never overwrites a profile', () => {
   const p = preset('smart');
   assert.equal(initialBudget(p), 3);
   assert.equal(initialBudget(preset('lan',{maxVideoMbps:100})), 100);
-  assert.equal(initialBudget(preset('mobile')), 5);
+  assert.equal(initialBudget(preset('mobile')), 3);
   assert.equal(initialBudget(preset('auto')), null);
   const next = path();
   assert.equal(next({pktsDelta:5}), null);

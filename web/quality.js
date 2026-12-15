@@ -3,7 +3,7 @@
 export const rates = [30, 60, 90, 120];
 export const profiles = {
   smart:   ['Smart Quality',  90, 35, 1440, true],
-  mobile:  ['Mobile',         30,  5,  720, true],
+  mobile:  ['Mobile',         30,  5, 1440, true],
   office:  ['Office',         60, 16, 1080, true],
   balanced:['Balanced',       60, 28, 1440, true],
   smooth:  ['Ultra Smooth',  120, 45, 1440, true],
@@ -50,10 +50,20 @@ export function restoreQuality(saved, phone, host) {
   return preset(phone ? 'mobile' : 'smart');
 }
 
-// Start Smart sessions with a small sending budget until we have feedback.
+// Start Smart, Mobile and Desktop Clarity with a small budget until we have feedback.
 // A fast path can lift the ceiling within two samples. Never persist this cap.
 export function initialBudget(prefs) {
-  return prefs.adaptive && prefs.profile === 'smart' ? Math.min(3, prefs.bitrate) : prefs.bitrate;
+  const probe = prefs.profile === 'smart' || prefs.profile === 'mobile' || prefs.profile === 'clarity';
+  return prefs.adaptive && probe ? Math.min(3, prefs.bitrate) : prefs.bitrate;
+}
+
+// A live bitrate edit cannot change the negotiated codec or its decoder
+// level. Recheck those when entering Mobile Auto or moving to a larger screen.
+export function needsMobileOffer(previous, next, oldDisplay, newDisplay) {
+  if (next.profile !== 'mobile') return false;
+  if (previous?.codec === 'auto' && previous.profile !== 'mobile') return true;
+  return Boolean(oldDisplay && newDisplay && (newDisplay.pixelWidth > oldDisplay.pixelWidth ||
+    newDisplay.pixelHeight > oldDisplay.pixelHeight));
 }
 
 export function streamLimits(prefs, available, level = 0) {

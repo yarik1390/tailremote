@@ -97,8 +97,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     mfStarted_ = true;
 
     software_ = (backend == "h264_mf_software");
-    vbrRateControl_ = false;
-    nvencVbr_ = false;
+    intelVbr_ = false;
+    bool nvenc = false;
     const bool hevc = backend.starts_with("hevc_");
     if (!encodeDevice) encodeDevice = device;
     encodeDevice_ = encodeDevice;
@@ -150,8 +150,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         LUID luid{};
         UINT vendorId = 0;
         if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
-        vbrRateControl_ = (vendorId == 0x8086);
-        nvencVbr_ = (vendorId == 0x10DE);
+        intelVbr_ = (vendorId == 0x8086);
+        nvenc = (vendorId == 0x10DE);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
             return false;
@@ -241,23 +241,24 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     mft_.As(&codecApi_);
-    const auto tuning = encoderTuning(nvencVbr_, hevc, w, h, fps_, targetBitrate_);
-    const UINT32 rcMode = (vbrRateControl_ || nvencVbr_)
+    nvencH264_ = nvenc && !hevc;
+    tuning_ = encoderTuning(nvenc, hevc, w, h, fps_, targetBitrate_);
+    // Some NVIDIA MFTs acknowledge live max-rate writes but retain the
+    // opening VBR peak. In CBR mode the mean follows TailRTC's live target.
+    const UINT32 rcMode = (intelVbr_ || (nvenc && !tuning_.dynamicCbr))
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
-    if (vbrRateControl_) {
+    if (intelVbr_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
-    } else if (nvencVbr_) {
-        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning.minQP);
-        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     } else {
+        if (nvenc) setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning_.minQP);
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(tuning.gopFrames));
+    setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(tuning_.gopFrames));
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
 
     ComPtr<IMFMediaType> outType;
@@ -315,10 +316,10 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     if (!requireHr(mft_->SetInputType(inStreamId_, inType.Get(), 0), "SetInputType", err)) return false;
 
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
-    if (vbrRateControl_) {
+    if (intelVbr_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
-    } else if (nvencVbr_) {
-        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning.minQP);
+    } else if (nvenc) {
+        setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning_.minQP);
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
@@ -337,7 +338,7 @@ void Encoder::applyBitrate(int bitrate) {
     if (!codecApi_ || bitrate <= 0) return;
     appliedBitrate_ = bitrate;
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
-    if (!vbrRateControl_) {
+    if (!intelVbr_ && !tuning_.dynamicCbr) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
     }
 }
@@ -508,7 +509,10 @@ bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key, const Packe
     hasLastPts_ = true;
     if (targetBitrate_ > 0) {
         int effectiveBitrate = targetBitrate_;
-        if (!vbrRateControl_ && isStaticSettle && sampleDur > frameDur) {
+        // The MFT budgets bits at the opening frame rate. A still sample
+        // represents up to 250 ms, so let it use that interval's budget.
+        // The next moving sample restores the target. Pacing is unchanged.
+        if (!intelVbr_ && isStaticSettle && sampleDur > frameDur) {
             const int64_t scaled = (static_cast<int64_t>(targetBitrate_) * sampleDur) / frameDur;
             const int64_t cap = std::min<int64_t>(static_cast<int64_t>(targetBitrate_) * 8LL, 100000000LL);
             effectiveBitrate = static_cast<int>(std::clamp<int64_t>(scaled, targetBitrate_, cap));

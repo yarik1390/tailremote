@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -32,17 +33,38 @@ inline H264Profile h264ProfileFromLevelId(std::string_view profileLevelId) {
 struct EncoderTuning {
     unsigned minQP;
     int gopFrames;
+    bool dynamicCbr = false;
+    bool checkVideoQueue = false;
 };
 
 // Let NVENC retain finer text edges on full-size H.264 desktop streams.
-// Fewer periodic keyframes offset the larger frames. Explicit recovery
-// requests still force an immediate keyframe. Leave the rate limits alone.
+// The 30 fps encoder produces larger keyframes that take longer to send
+// on slow links. Limit periodic refreshes to once per minute at 30 fps.
+// Recovery requests still force a keyframe on the next submitted sample.
 inline constexpr EncoderTuning encoderTuning(bool nvenc, bool hevc, int width, int height,
                                              int fps, int bitrate) {
     if (hevc) return {20, std::min(7200, fps * 240)};
-    if (nvenc && std::min(width, height) >= 900 && fps >= 60 && bitrate >= 3000000)
-        return {17, fps * 8};
+    if (nvenc && std::min(width, height) >= 900 && bitrate >= 3000000) {
+        if (fps == 30) return {17, fps * 60, true, true};
+        if (fps >= 60) return {17, fps * 8};
+    }
     return {20, fps * 4};
+}
+
+inline constexpr bool requiresFpsReopen(int openedFps, int fps, bool nvencH264,
+                                        int width, int height, int bitrate) {
+    if (fps == openedFps) return false;
+    if (fps > openedFps || fps * 2 < openedFps) return true;
+    // At exactly half rate the existing encoder can normally be reused.
+    // Entering the 30 fps NVENC policy also changes the MFT's rate mode.
+    return fps == 30 && encoderTuning(nvencH264, false, width, height, fps, bitrate).dynamicCbr;
+}
+
+// Aim for about 48 ms at 1200 bytes per packet, with a 4 to 48 packet limit.
+// Bound the wait even if the transport stops draining.
+inline constexpr bool shouldDeferCapture(unsigned queued, int bitrate, int64_t sinceFrameMs) {
+    const unsigned limit = static_cast<unsigned>(std::clamp(bitrate / 200000, 4, 48));
+    return queued > limit && sinceFrameMs < 1000;
 }
 
 struct EncoderMetrics {

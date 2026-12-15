@@ -1,5 +1,5 @@
 import { captureBounds, initialBudget } from './quality.js';
-import { setViewerOffer, supportsEfficientHEVC } from './codec.js';
+import { mobileCodecPreference, setViewerOffer, supportsEfficientHEVC } from './codec.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
@@ -645,8 +645,11 @@ export function initSession({
       const budget = initialBudget(prefs);
       if (budget != null) request.maxBitrateMbps = budget;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
-      if (autoHEVC) request.preferredCodec = 'H265';
-      else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
+      if (autoHEVC) {
+        request.preferredCodec = prefs.profile === 'mobile' && host.codecs.includes('H264')
+          ? mobileCodecPreference(request.sdp, streamGeometry, prefs.fps, offerMeta.hevcLevel)
+          : 'H265';
+      } else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
       Object.assign(request, bounds);

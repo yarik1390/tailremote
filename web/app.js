@@ -1,4 +1,4 @@
-import { preset, restoreQuality, streamLimits, initialBudget, nextQualityRevision } from './quality.js';
+import { preset, restoreQuality, streamLimits, initialBudget, needsMobileOffer, nextQualityRevision } from './quality.js';
 import { api, isNetworkError } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
@@ -133,10 +133,14 @@ function startViewer() {
     } catch {}
     return {};
   }
-  function save() {
+  let mobileBeforeRetry = null;
+  function save({ streamEdit = false } = {}) {
     if (!display || !prefs) return;
+    // Audio, touch and overlay edits during a recovery attempt must not
+    // permanently switch a Mobile viewer to H.264 and Data Saver.
+    if (streamEdit || prefs.profile !== 'saver' || prefs.codec !== 'H264') mobileBeforeRetry = null;
     try {
-      localStorage.setItem(prefKey(), JSON.stringify(prefs));
+      localStorage.setItem(prefKey(), JSON.stringify(mobileBeforeRetry ? { ...prefs, ...mobileBeforeRetry } : prefs));
     } catch {}
   }
   const setLabel = (id, text) => {
@@ -365,9 +369,10 @@ function startViewer() {
       quality = restoreQuality(saved, phoneViewer, host);
     }
     const prevSession = current;
-    const prevCodec = prefs?.codec;
-    const prevResolution = prefs?.resolution;
+    const prevPrefs = prefs;
+    const prevDisplay = display;
     const prevPortrait = display && display.pixelHeight > display.pixelWidth;
+    mobileBeforeRetry = null;
     display = next;
     syncCursorBaked();
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
@@ -397,8 +402,9 @@ function startViewer() {
       current === prevSession &&
       prevSession.pc?.connectionState === 'connected' &&
       !hostUpdating &&
-      prevCodec === prefs.codec &&
-      prevResolution === prefs.resolution &&
+      prevPrefs?.codec === prefs.codec &&
+      prevPrefs.resolution === prefs.resolution &&
+      !needsMobileOffer(prevPrefs, prefs, prevDisplay, display) &&
       prevPortrait === (display.pixelHeight > display.pixelWidth) &&
       !prevSession.qualityPending && !prevSession.qualityUncertain && !prevSession.scaled &&
       !(prefs.audio && !prevSession.audio)
@@ -521,8 +527,14 @@ function startViewer() {
     if (hostUpdating || !display || !prefs) return;
     resetStartupRecovery();
     resetHevcAutoFallback();
+    if (prefs.profile === 'mobile') {
+      mobileBeforeRetry = { ...preset('mobile'), fps: prefs.fps, codec: prefs.codec };
+    }
     prefs.codec = 'H264';
     Object.assign(prefs, preset('saver'));
+    // Data Saver normally allows the viewer limit (up to 4K on touch).
+    // Retry at a smaller size when a phone is having trouble decoding.
+    if (mobileBeforeRetry) prefs.resolution = 720;
     prefs.fps = streamMode(prefs).fps;
     save();
     refreshBadges();
