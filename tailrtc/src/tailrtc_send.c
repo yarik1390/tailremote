@@ -78,6 +78,17 @@ static int slab_commit_cb(void *vctx, size_t pkt_len)
     return 0;
 }
 
+uint32_t tailrtc_pending_video_packets(const tailrtc_t *rtc)
+{
+    if (!rtc) return 0u;
+    /* No slot data is read. A concurrent drain and refill may overestimate
+     * occupancy, so bound the snapshot to the capacity of the ring. */
+    uint32_t tail = atomic_load_explicit(&rtc->tx_slab.tail, memory_order_acquire);
+    uint32_t head = atomic_load_explicit(&rtc->tx_slab.head, memory_order_acquire);
+    uint32_t queued = head - tail;
+    return queued < TAILRTC_SLAB_SLOTS ? queued : TAILRTC_SLAB_SLOTS;
+}
+
 int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *frame)
 {
     if (!rtc || !frame || !frame->data || frame->len == 0) {

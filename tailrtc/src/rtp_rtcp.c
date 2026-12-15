@@ -545,6 +545,15 @@ int tailrtc_h264_packetize_frame(tailrtc_rtp_sender_t *sender,
     for (;;) {
         nal_slice_t next;
         int has_next = next_nal(&cursor, &next);
+        /* Android WebRTC can initialize its decoder at 640x480 if an
+         * access unit delimiter precedes the in-band SPS. The delimiter is
+         * optional in RTP. Omit only that leading AUD, before assigning a
+         * sequence number, so the first packet carries the coded size. */
+        if (total_pkts == 0 && has_next && (cur_nal.ptr[0] & 31u) == 9u &&
+            (next.ptr[0] & 31u) == 7u) {
+            cur_nal = next;
+            continue;
+        }
         int is_last = !has_next;
         int n;
         if (cur_nal.len <= max_pay) {

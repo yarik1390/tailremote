@@ -158,6 +158,12 @@ int tailrtc_send_audio_packet(tailrtc_t *rtc,
 int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *frame);
 
 /*
+ * Approximate number of video packets still queued for transmission.
+ * Thread-safe hint for producers. Excludes audio and data channels.
+ */
+uint32_t tailrtc_pending_video_packets(const tailrtc_t *rtc);
+
+/*
  * Legacy H.264 convenience wrapper around tailrtc_send_video_frame_ex.
  */
 int tailrtc_send_video_frame(tailrtc_t *rtc,

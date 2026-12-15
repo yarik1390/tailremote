@@ -107,8 +107,100 @@ static void test_slab_capacity_drops_and_wraparound(void)
     free(slab);
 }
 
+static void test_pending_video_packets(void)
+{
+    CHECK(tailrtc_pending_video_packets(NULL) == 0u);
+    tailrtc_t *rtc = (tailrtc_t *)calloc(1, sizeof(*rtc));
+    CHECK(rtc != NULL);
+    tailrtc_slab_t *slab = &rtc->tx_slab;
+    tailrtc_slab_init(slab);
+    /* Start close to integer wrap so both the mask and the counters wrap. */
+    atomic_store(&slab->head, UINT32_MAX - 2u);
+    atomic_store(&slab->tail, UINT32_MAX - 2u);
+    for (uint32_t i = 0; i < TAILRTC_SLAB_SLOTS; ++i) {
+        uint32_t idx;
+        CHECK(tailrtc_slab_acquire_write(slab, &idx) != NULL);
+        CHECK(tailrtc_pending_video_packets(rtc) == i);
+        tailrtc_slab_commit_write(slab, idx, 12u, 42ULL);
+    }
+    for (uint32_t i = TAILRTC_SLAB_SLOTS; i > 0; --i) {
+        uint32_t idx;
+        CHECK(tailrtc_slab_peek_slot(slab, &idx) != NULL);
+        CHECK(tailrtc_pending_video_packets(rtc) == i);
+        tailrtc_slab_release_read(slab, idx);
+    }
+    CHECK(tailrtc_pending_video_packets(rtc) == 0u);
+    CHECK(atomic_load(&slab->drops) == 0u);
+    /* Simulate a tail read before a concurrent drain and refill. */
+    atomic_store(&slab->head, atomic_load(&slab->tail) + TAILRTC_SLAB_SLOTS + 1u);
+    CHECK(tailrtc_pending_video_packets(rtc) == TAILRTC_SLAB_SLOTS);
+    free(rtc);
+}
+
+static void test_h264_leading_delimiter(void)
+{
+    /* Media Foundation can start a keyframe with AUD, SPS, PPS, then IDR.
+     * The first packet must provide the SPS to Android WebRTC. Keep all
+     * following data, including SEI, and mark only the final slice. */
+    const uint8_t annex_b[] = {
+        0,0,0,1, 0x09,0x10,
+        0,0,1,   0x67,0x64,0x00,0x32,0xac,
+        0,0,0,1, 0x68,0xee,0x3c,0xb0,
+        0,0,1,   0x06,0x05,0xaa,
+        0,0,0,1, 0x65,0x88,0x80,
+    };
+    const uint8_t avcc[] = {
+        0,0,0,2, 0x09,0x10,
+        0,0,0,5, 0x67,0x64,0x00,0x32,0xac,
+        0,0,0,4, 0x68,0xee,0x3c,0xb0,
+        0,0,0,3, 0x06,0x05,0xaa,
+        0,0,0,3, 0x65,0x88,0x80,
+    };
+    cap_ctx_t *cap = (cap_ctx_t *)calloc(1, sizeof(*cap));
+    CHECK(cap != NULL);
+    tailrtc_slab_init(&cap->slab);
+    for (int format = 0; format < 2; ++format) {
+        tailrtc_rtp_sender_t sender;
+        tailrtc_rtp_sender_init(&sender, 0x1234u, 104, 1180);
+        sender.seq = 65534u;
+        cap->count = 0;
+        int sent = tailrtc_h264_packetize_frame(
+            &sender, format ? avcc : annex_b, format ? sizeof(avcc) : sizeof(annex_b),
+            format, 1234u, 1, NULL, 0, NULL, 0, test_acquire, test_commit, cap);
+        CHECK(sent == 4 && cap->count == 4 && sender.packets_sent == 4u);
+        const uint8_t sizes[] = {5,4,3,3};
+        size_t offset = 6;
+        for (int i = 0; i < sent; ++i) {
+            const uint8_t *packet = cap->pkts[i];
+            CHECK(cap->lens[i] == 12u + sizes[i]);
+            CHECK(!memcmp(packet + 12, avcc + offset + 4, sizes[i]));
+            CHECK((packet[1] >> 7) == (i == sent - 1));
+            CHECK(((packet[2] << 8) | packet[3]) == (uint16_t)(65534u + i));
+            CHECK(packet[4] == 0 && packet[5] == 0 && packet[6] == 4 && packet[7] == 210);
+            offset += 4u + sizes[i];
+        }
+        CHECK(sender.seq == 2 && sender.octets_sent == 15u);
+    }
+
+    /* Preserve other layouts, even on a keyframe. */
+    const uint8_t with_sei[] = {0,0,1, 0x09,0x10, 0,0,1, 0x06,0x80, 0,0,1, 0x65,0x80};
+    tailrtc_rtp_sender_t sender;
+    tailrtc_rtp_sender_init(&sender, 0x1234u, 104, 1180);
+    cap->count = 0;
+    CHECK(tailrtc_h264_packetize_frame(&sender, with_sei, sizeof(with_sei), 0, 1234u, 1,
+          NULL, 0, NULL, 0, test_acquire, test_commit, cap) == 3);
+    CHECK(cap->pkts[0][12] == 0x09 && cap->pkts[1][12] == 0x06);
+    cap->count = 0;
+    CHECK(tailrtc_h264_packetize_frame(&sender, annex_b, 6, 0, 1234u, 1,
+          NULL, 0, NULL, 0, test_acquire, test_commit, cap) == 1);
+    CHECK(cap->pkts[0][12] == 0x09 && (cap->pkts[0][1] & 0x80) != 0);
+    free(cap);
+}
+
 int main(void)
 {
+    test_pending_video_packets();
+    test_h264_leading_delimiter();
     tailrtc_rtp_sender_t sender;
     tailrtc_rtp_sender_init(&sender, 0xAABBCCDDu, 104, 1180);
 
