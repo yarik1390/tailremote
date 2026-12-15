@@ -227,4 +227,11 @@ inline PixelSize fittedPixelSize(int width, int height, int fps, const CaptureLi
     return {w, h};
 }
 
+// Reduce the encoded image without changing monitor geometry or input coordinates.
+inline PixelSize adaptivePixelSize(PixelSize base, int scale) {
+    if (scale != 75 && scale != 50) return base;
+    return {(std::max)(2, base.width * scale / 200 * 2),
+            (std::max)(2, base.height * scale / 200 * 2)};
+}
+
 } // namespace tv

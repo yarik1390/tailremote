@@ -366,7 +366,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         if (hostSingle) CloseHandle(hostSingle);
         return 0;
     }
-    tv::ensureDefaultLaunchAtLogin();
+    // This portable fork starts at login only after explicit user opt-in.
 
     taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};

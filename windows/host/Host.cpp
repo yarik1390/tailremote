@@ -50,10 +50,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::mutex directServerMutex;
     Tailnet net;
     DirectConfig directCfg = test ? DirectConfig{} : loadDirectConfig();
-    if (!test && directCfg.enabled && directCfg.token.empty()) {
-        directCfg.token = generateDirectToken();
-        if (!directCfg.token.empty()) saveDirectConfig(directCfg);
-    }
+    // Never inherit a LAN listener from another installation or previous run.
+    directCfg.enabled = false;
+    directCfg.token.clear();
     std::string directError;
     std::string lastSessionError;
     uint64_t lastSessionErrorAtMs = 0;
@@ -396,12 +395,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         return false;
     }
     localHost = "127.0.0.1:" + std::to_string(port);
-    if (!test && directCfg.enabled) {
-        std::lock_guard dlock(directServerMutex);
-        if (!applyDirectConfigLocked(directCfg, false)) {
-            directBindPending.store(true, std::memory_order_release);
-        }
-    }
     rtc.startHevcProbe();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){

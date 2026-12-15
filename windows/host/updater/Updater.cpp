@@ -153,6 +153,10 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::wstring& manifestUrlOverride) {
     CheckResult res;
     res.currentVersion = currentVersion();
+    if (manifestUrlOverride.empty()) {
+        if (manual) res.error = "Adaptive fork: update manually from your local build.";
+        return res;
+    }
 
     std::string body, err;
     const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;

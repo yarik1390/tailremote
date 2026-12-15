@@ -356,13 +356,16 @@ void Session::configureStream(int fps, int cap) {
     stats->maxBitrate = cap;
 }
 
-bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err) {
+bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor,
+                           std::string* err, std::optional<int> captureScale) {
     std::lock_guard lock(negotiation_);
     if (!rateConfigured_) {
         if (err) *err = "Stream is not ready";
         return false;
     }
     if (showCursor) stats->showCursor.store(*showCursor, std::memory_order_relaxed);
+    if (captureScale && stats->captureScale.exchange(*captureScale) != *captureScale)
+        stats->forceKeyFrame.store(true, std::memory_order_release);
     const int nextFps = fps.value_or(fps_), nextCap = cap.value_or(maxBitrate_);
     if (fps_ != nextFps || maxBitrate_ != nextCap) configureStream(nextFps, nextCap);
     return true;

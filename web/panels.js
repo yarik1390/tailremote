@@ -1,3 +1,4 @@
+import { bitrateCeiling, profiles, preset, rates, createGovernor } from './quality.js';
 import { api } from './api.js';
 import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { t } from './i18n.js';
@@ -90,7 +91,7 @@ export function installPanels({
   let statTimer = null;
   let streamUpdates = Promise.resolve();
   let disposeModes = () => {};
-  let syncDataSaverUi = null;
+  let syncQualityUi = null;
   let syncOpenDisplayPanel = null;
   let creatingVirtualDisplay = false;
 
@@ -169,7 +170,7 @@ export function installPanels({
     clearInterval(statTimer);
     input.releaseAll();
     disposeModes();
-    syncDataSaverUi = null;
+    syncQualityUi = null;
     syncOpenDisplayPanel = null;
     content.replaceChildren();
     panel.setAttribute('aria-label', title);
@@ -183,7 +184,7 @@ export function installPanels({
   panel.addEventListener('close', () => {
     if (panel.open) return;
     disposeModes();
-    syncDataSaverUi = null;
+    syncQualityUi = null;
     syncOpenDisplayPanel = null;
     clearInterval(statTimer);
     if (activeTrigger) {
@@ -455,62 +456,135 @@ export function installPanels({
     connect();
   }
 
-  function updateLiveStream(payload) {
-    const session = getCurrent();
-    streamUpdates = streamUpdates.then(async () => {
-      if (getCurrent() !== session) return;
-      await applyLiveStream(payload);
-    });
+  let governor, owner, settings, lastMode, lastHint;
+  function resetQuality(session, prefs) {
+    owner = session;
+    settings = prefs;
+    governor = createGovernor();
+    lastMode = streamMode(prefs);
+    lastHint = undefined;
   }
 
-  async function applyLiveStream(payload) {
-    const current = getCurrent();
-    if (current?.id) {
-      try {
-        await api('/api/sessions/' + encodeURIComponent(current.id) + '/stream', 'POST', payload);
-        return;
-      } catch {
-      }
+  function updateLiveStream(mode, manual) {
+    const session = getCurrent();
+    const prefs = getPrefs();
+    if (!session?.id) {
+      if (manual) connect();
+      return;
     }
-    if (current !== getCurrent()) return;
-    connect();
+    const payload = { fps: mode.fps, updateBitrate: true, maxBitrateMbps: mode.maxBitrateMbps };
+    if (getHost()?.adaptiveScale) payload.captureScale = mode.scale;
+    const generation = governor;
+    const valid = () => session === getCurrent() && prefs === getPrefs() && generation === governor;
+    session.qualityPending = true;
+    const pending = streamUpdates.then(async () => {
+      if (!valid()) return;
+      try {
+        await api('/api/sessions/' + encodeURIComponent(session.id) + '/stream', 'POST', payload);
+        if (!valid()) return;
+        session.scaled = payload.captureScale < 100;
+        lastMode = mode;
+        syncQualityUi?.();
+      } catch {
+        if (!valid()) return;
+        if (manual) connect();
+        else governor = null; // Avoid retry storms on an incompatible host.
+      }
+    }).finally(() => {
+      if (streamUpdates === pending) session.qualityPending = false;
+    });
+    streamUpdates = pending;
+  }
+
+  function sampleQuality(session, stats) {
+    const prefs = getPrefs();
+    if (!prefs || session !== getCurrent() || session.switching || !session.id) return;
+    if (owner !== session || settings !== prefs) resetQuality(session, prefs);
+    if (!governor || session.qualityPending) return;
+    const result = governor(stats, prefs.profile);
+    if (!result) return;
+    const receiver = session.videoReceiver;
+    const ms = result.target;
+    if (receiver && ms !== null && ms !== lastHint &&
+        ('jitterBufferTarget' in receiver || 'playoutDelayHint' in receiver)) {
+      try {
+        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = ms;
+        else receiver.playoutDelayHint = ms / 1000;
+        lastHint = ms;
+        syncQualityUi?.();
+      } catch { /* Optional, implementation-dependent WebRTC hints. */ }
+    }
+    if (!prefs.adaptive) return;
+    const next = streamMode(prefs, result.level);
+    if (next.fps !== lastMode.fps || next.maxBitrateMbps !== lastMode.maxBitrateMbps ||
+        (getHost()?.adaptiveScale && next.scale !== lastMode.scale)) updateLiveStream(next, false);
+  }
+
+  function applyQuality(next) {
+    const prefs = getPrefs();
+    if (!prefs) return;
+    const renegotiate = next.resolution !== prefs.resolution;
+    Object.assign(prefs, next);
+    resetQuality(getCurrent(), prefs);
+    prefs.fps = lastMode.fps;
+    save();
+    refreshBadges();
+    syncQualityUi?.();
+    if (renegotiate) connect();
+    else updateLiveStream(lastMode, true);
   }
 
   function setDataSaver(enabled) {
-    const currentPrefs = getPrefs();
-    if (!currentPrefs) return;
-    currentPrefs.dataSaver = Boolean(enabled);
-    const mode = streamMode(currentPrefs);
-    currentPrefs.fps = mode.fps;
-    save();
-    refreshBadges();
-    syncDataSaverUi?.(currentPrefs.dataSaver);
-    updateLiveStream({
-      fps: mode.fps,
-      updateBitrate: true,
-      maxBitrateMbps: mode.maxBitrateMbps,
-    });
+    applyQuality(preset(enabled ? 'saver' : 'auto'));
   }
 
   $('qualityButton').onclick = () => {
     if (!openPanel(t('toolbar.stream'), $('qualityButton'))) return;
     const prefs = getPrefs();
-    const modeRow = segmentedField(
-      content,
-      t('panel.streamMode'),
-      [
-        ['auto', t('panel.auto')],
-        ['saver', t('panel.dataSaver')],
-      ],
-      prefs.dataSaver ? 'saver' : 'auto',
-      (value) => setDataSaver(value === 'saver'),
-    );
-    const modeButtons = [...modeRow.querySelectorAll('.segmented button')];
-    syncDataSaverUi = (isSaver) => {
-      if (modeButtons[0]) modeButtons[0].setAttribute('aria-pressed', String(!isSaver));
-      if (modeButtons[1]) modeButtons[1].setAttribute('aria-pressed', String(Boolean(isSaver)));
+    const custom = (change) => applyQuality({
+      ...preset('custom'), bitrate: prefs.bitrate ?? 50, resolution: prefs.resolution,
+      adaptive: prefs.adaptive, fpsLimit: prefs.fpsLimit, ...change,
+    });
+    function field(key, label, options, onChange) {
+      const row = selectField(content, label, options, '', onChange);
+      const input = row.querySelector('select');
+      input.id = key;
+      return input;
+    }
+    const profile = field('qualityProfile', t('panel.streamMode'),
+      Object.entries(profiles).map(([id, [title]]) => [id, id === 'auto' ? t('panel.auto')
+        : id === 'saver' ? t('panel.dataSaver') : title]), (id) => applyQuality(preset(id, getHost())));
+    const rate = field('qualityRate', 'Frame limit', rates.map(n => [n, n + ' fps']),
+      v => custom({ fpsLimit: Number(v) }));
+    const cap = field('qualityCap', 'Bitrate limit',
+      Array.from({ length: bitrateCeiling(getHost()) }, (_, i) => [i+1, (i+1) + ' Mbps']), v => custom({ bitrate: Number(v) }));
+    const automatic = new Option(t('panel.automatic'), '');
+    automatic.disabled = true;
+    cap.add(automatic, 0);
+    const size = field('qualitySize', 'Resolution', [[0, 'Viewer limit'],
+      ...[720, 1080, 1440, 2160].map(n => [n, n + 'p'])], v => custom({ resolution: Number(v) }));
+    const adaptive = field('qualityAdapt', 'Adapt quality',
+      [['on', t('panel.on')], ['off', t('panel.off')]], v => custom({ adaptive: v === 'on' }));
+    const report = el('p', '', 'sub');
+    report.id = 'qualityReport';
+    content.append(report);
+    syncQualityUi = () => {
+      profile.value = prefs.profile;
+      rate.value = prefs.fpsLimit;
+      cap.value = prefs.bitrate ?? '';
+      size.value = prefs.resolution;
+      adaptive.value = prefs.adaptive ? 'on' : 'off';
+      const current = owner === getCurrent() && settings === prefs;
+      const mode = current ? lastMode : streamMode(prefs);
+      report.textContent = [
+        'Limits ' + mode.fps + ' fps',
+        mode.maxBitrateMbps && mode.maxBitrateMbps + ' Mbps',
+        getHost()?.adaptiveScale && mode.scale < 100 && mode.scale + '% size',
+        current && lastHint != null && lastHint + ' ms buffer target',
+        current && !governor && 'Adaptation paused',
+      ].filter(Boolean).join(' · ');
     };
-    content.append(el('p', t('panel.streamModeDesc'), 'sub'));
+    syncQualityUi();
     segmentedField(
       content,
       t('panel.statsHud'),
@@ -742,5 +816,5 @@ export function installPanels({
     if (current) readReceiver(current).catch((error) => (receiver.textContent = error.message));
   };
 
-  return { closePanel, refreshUpdate, setDataSaver };
+  return { closePanel, refreshUpdate, setDataSaver, sampleQuality };
 }

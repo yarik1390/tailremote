@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "HostInternal.h"
 #include "WinFs.h"
+#include "TrustedPeers.h"
 #include <iphlpapi.h>
 #include <tlhelp32.h>
 #include <winsvc.h>
@@ -168,9 +169,22 @@ bool checkBodyLimit(const Req& r, Res& res) {
 }
 } // namespace
 
+// Load once per host process, outside the web root. Missing or oversized files deny peers.
+static std::string trustedPeers() {
+    const auto path = fs::join(executableDirectory(), L"trusted-peers.txt");
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    char buf[8193];
+    DWORD n = 0;
+    const bool ok = ReadFile(f, buf, sizeof(buf), &n, nullptr) != FALSE;
+    CloseHandle(f);
+    return ok && n < sizeof(buf) ? std::string(buf, n) : std::string{};
+}
+
 void registerTailnetAuth(http::Server& server, const bool& test, const int& port,
                          const std::function<bool(const Req&)>& local, std::mutex& mutex, const Tailnet& net) {
-    server.set_pre_routing_handler([&](const Req& r, Res& res) {
+    server.set_pre_routing_handler([&, peers = trustedPeers()](const Req& r, Res& res) {
         bool hostLocal = local(r);
         auto host = r.get_header_value("Host");
         bool allowed = hostLocal;
@@ -179,7 +193,7 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
                 std::lock_guard lock(mutex);
                 if (host == net.authority && !host.empty()) {
                     auto ip = peerIP(r);
-                    if (!ip.empty()) {
+                    if (listedPeer(peers, ip)) {
                         if (std::find(net.selfIps.begin(), net.selfIps.end(), ip) != net.selfIps.end()) {
                             allowed = true;
                         } else {

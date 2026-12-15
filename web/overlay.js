@@ -340,6 +340,8 @@ export function initOverlay({
         setRevealNetState(barState);
         if (hasDelta && session.pc.connectionState === 'connected') {
           const prefs = getPrefs();
+          getPanels()?.sampleQuality(session, { now, pktsDelta, framesDroppedDelta, lossPct,
+            rtt, jitter: Number.isFinite(videoIn.jitter) ? videoIn.jitter * 1000 : null });
           const transfer = getTransfer?.();
           const canShow = Boolean(prefs && transfer && !transfer.hasActionToast?.());
           const check = weakNet.sample({
@@ -368,7 +370,9 @@ export function initOverlay({
         const relayLabel = hudPath.startsWith('relay:') ? formatNetworkPath(hudPath) : null;
         const parts = [
           codec?.mimeType ? codec.mimeType.split('/')[1]?.toUpperCase() : null,
+          videoIn.frameWidth ? videoIn.frameWidth + '×' + videoIn.frameHeight : null,
           fps !== null ? fps + ' fps' : null,
+          Number.isFinite(videoIn.jitter) ? Math.round(videoIn.jitter * 1000) + ' ms jitter' : null,
           rtt !== null ? rtt + ' ms' : null,
           relayLabel,
           mbps !== null ? mbps.toFixed(1) + ' Mbps' : null,
@@ -408,7 +412,7 @@ export function initOverlay({
       `ice=${session?.pc?.iceConnectionState || ice}`,
       `conn=${session?.pc?.connectionState || conn}`,
     ];
-    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.dataSaver ? 'dataSaver' : 'auto'}`);
+    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.profile}, cap=${prefs.bitrate ?? 'auto'}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
     if (rtcStats) statusParts.push(rtcStats);
     const status = redactToken(statusParts.join(', '));

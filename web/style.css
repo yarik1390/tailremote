@@ -645,6 +645,17 @@ body.view-mode {
   -webkit-user-select: none;
   transition: opacity 0.18s ease;
 }
+#qualityReport {
+  padding: 9px 10px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+#statsHud {
+  max-width: calc(100% - 32px);
+  line-height: 1.35;
+}
 #statsHud.cursor-near {
   opacity: 0;
 }

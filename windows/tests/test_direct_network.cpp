@@ -3,6 +3,7 @@
 #include <iphlpapi.h>
 #include <cstdio>
 
+#include "../host/TrustedPeers.h"
 using namespace tv;
 
 #define CHECK(cond)                                                          \
@@ -14,6 +15,11 @@ using namespace tv;
     } while (0)
 
 int main() {
+    CHECK(listedPeer("# viewers\r\n100.64.1.12\r\n 100.64.1.5 ", "100.64.1.5"));
+    CHECK(listedPeer("fd7a:115c:a1e0::3", "fd7a:115c:a1e0::3"));
+    CHECK(!listedPeer("", "100.64.1.5"));
+    CHECK(!listedPeer("*\n# 100.64.1.5\n100.64.1.50", "100.64.1.5"));
+    CHECK(!listedPeer("100.64.1.5", ""));
     // 1. Excluded IPv4 ranges (loopback, link-local, RFC 2544 benchmark/proxy TUN 198.18.0.0/15)
     CHECK(isExcludedDirectIPv4("127.0.0.1"));
     CHECK(isExcludedDirectIPv4("169.254.1.2"));

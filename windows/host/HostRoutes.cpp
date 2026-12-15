@@ -210,6 +210,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         std::lock_guard lock(mutex);
         payload.set("name", deviceName())
                .set("platform", "windows")
+               .set("adaptiveScale", true)
+               .set("maxVideoMbps", 100)
                .set("deviceType", deviceType())
                .set("url", net.authority.empty() ? std::string() : "https://" + net.authority)
                .set("screenRecording", !outputs.empty())

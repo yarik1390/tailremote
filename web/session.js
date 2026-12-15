@@ -1,4 +1,5 @@
-import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js';
+import { captureBounds } from './quality.js';
+import { setViewerOffer, supportsEfficientHEVC } from './codec.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
@@ -274,7 +275,6 @@ export function initSession({
 
   function retire(session, pageExit = false) {
     if (!session) return;
-    session.stopJb?.();
     clearFirstFrameWatchdog(session, false);
     session.sendInput?.cancelPending?.();
     if (session === current) getInput().releaseAll({ cancelPaste: true });
@@ -558,13 +558,11 @@ export function initSession({
           }
         });
       };
-      const jb = createJitterBufferController(pc, () => current === session);
-      session.stopJb = jb.stop;
       pc.ontrack = ({ track, receiver }) => {
         if (current !== session) return;
         stream.addTrack(track);
         if (track.kind === 'video') {
-          jb.setReceiver(receiver);
+          session.videoReceiver = receiver;
           video.srcObject = stream;
           ensureVideoPlaying();
           track.onunmute = () => {
@@ -587,9 +585,7 @@ export function initSession({
           ensureVideoPlaying();
           scheduleFirstFrameWatchdog();
           scheduleHide();
-          jb.start();
         } else if (pc.connectionState === 'disconnected') {
-          jb.stop();
           snapshotRtcStats(pc);
           if (hostUpdating) return;
           clearTimeout(disconnectTimer);
@@ -598,7 +594,6 @@ export function initSession({
             scheduleAutoReconnect(t('conn.lost'));
           }, 1500);
         } else if (pc.connectionState === 'failed') {
-          jb.stop();
           snapshotRtcStats(pc);
           if (hostUpdating) return;
           if (!scheduleAutoReconnect(t('conn.lost'))) {
@@ -613,9 +608,13 @@ export function initSession({
       };
       const transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
       const localCodecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs || [];
+      const bounds = captureBounds(display, prefs.resolution, touchViewer,
+        screen.width, screen.height, window.devicePixelRatio || 1);
+      const ratio = Math.min(1, (bounds.maxWidth || Infinity) / display.pixelWidth,
+        (bounds.maxHeight || Infinity) / display.pixelHeight);
       const streamGeometry = {
-        pixelWidth: Math.max(2, Math.floor(Math.round(display.pixelWidth) / 2) * 2),
-        pixelHeight: Math.max(2, Math.floor(Math.round(display.pixelHeight) / 2) * 2),
+        pixelWidth: Math.max(2, Math.floor(display.pixelWidth * ratio / 2) * 2),
+        pixelHeight: Math.max(2, Math.floor(display.pixelHeight * ratio / 2) * 2),
       };
       const effectiveCodec = hevcAutoFallback && prefs.codec === 'auto' ? 'H264' : prefs.codec;
       const autoHEVC = effectiveCodec === 'auto' &&
@@ -643,24 +642,13 @@ export function initSession({
         audio: prefs.audio,
         showCursor: false,
       };
-      if (prefs.dataSaver) request.maxBitrateMbps = 3;
+      if (prefs.bitrate != null) request.maxBitrateMbps = prefs.bitrate;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (autoHEVC) request.preferredCodec = 'H265';
       else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
-      if (touchViewer) {
-        request.maxWidth = 3840;
-        request.maxHeight = 2160;
-      } else {
-        const dpr = window.devicePixelRatio || 1;
-        const maxW = Math.floor(Math.round((screen?.width || 0) * dpr) / 2) * 2;
-        const maxH = Math.floor(Math.round((screen?.height || 0) * dpr) / 2) * 2;
-        if (Number.isFinite(maxW) && Number.isFinite(maxH) && maxW >= 320 && maxH >= 320) {
-          request.maxWidth = maxW;
-          request.maxHeight = maxH;
-        }
-      }
+      Object.assign(request, bounds);
       const answer = await api('/api/offer', 'POST', request);
       session.id = answer.sessionID;
       if (generation !== version) {

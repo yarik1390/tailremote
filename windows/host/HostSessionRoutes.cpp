@@ -34,7 +34,7 @@ bool parseBitrateLimit(JsonVal body, int& out, std::string* err = nullptr) {
         if (err) *err = "Expected an integer bitrate limit";
         return false;
     }
-    out = int(std::clamp(value.num(), 1., 50.)) * 1000000;
+    out = int(std::clamp(value.num(), 1., 100.)) * 1000000;
     return true;
 }
 bool parseFiniteDouble(const std::string& raw, double& out) {
@@ -261,7 +261,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 cap = v;
             }
             if (body["showCursor"].isBool()) showCursor = body.boolean("showCursor");
-            if (!session->updateStream(fps, cap, showCursor, &parseErr)) return replyError(res, parseErr, 400);
+            std::optional<int> scale;
+            const auto requestedScale = body["captureScale"];
+            if (!requestedScale.isNull()) {
+                const auto n = requestedScale.isInt() ? requestedScale.i64() : 0;
+                if (n != 50 && n != 75 && n != 100) return replyError(res, "Invalid capture scale", 400);
+                scale = static_cast<int>(n);
+            }
+            if (!session->updateStream(fps, cap, showCursor, &parseErr, scale)) return replyError(res, parseErr, 400);
             return replyEmpty(res);
         }
         if (r.method == "POST" && r.path.ends_with("/display")) {

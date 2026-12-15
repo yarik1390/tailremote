@@ -1,3 +1,6 @@
+> **TailRemote Adaptive · local fork · 15 December 2026**
+> Start with [the fork guide](ADAPTIVE.md). This branch changes quality controls and Windows access defaults. The original project notes, links, downloads, benchmarks, signatures and installation instructions below describe upstream TailRemote.
+
 <div align="center">
 
 <br />

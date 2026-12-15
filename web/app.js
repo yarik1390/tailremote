@@ -1,3 +1,4 @@
+import { preset, restoreQuality, streamLimits } from './quality.js';
 import { api } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
@@ -116,33 +117,12 @@ function startViewer() {
     const cap = Math.min(hostHz, viewerHz);
     return [30, 60, 90, 120].filter((f) => f <= cap);
   }
-  function streamMode(p = prefs) {
-    const dataSaver = Boolean(p?.dataSaver);
-    const tiers = availableFps();
-    return {
-      fps: dataSaver ? 30 : tiers[tiers.length - 1] || 60,
-      maxBitrateMbps: dataSaver ? 3 : null,
-    };
+  function streamMode(p = prefs, level = 0) {
+    return streamLimits(p, availableFps(), level);
   }
 
-  const viewerHzReady = measureViewerHz().then((hz) => {
-    viewerHz = hz;
-    if (display && prefs && !prefs.dataSaver) {
-      const nextFps = streamMode(prefs).fps;
-      if (nextFps > prefs.fps) {
-        prefs.fps = nextFps;
-        refreshBadges();
-        if (current?.id && current.pc?.connectionState === 'connected') {
-          api('/api/sessions/' + encodeURIComponent(current.id) + '/stream', 'POST', {
-            fps: nextFps,
-            updateBitrate: true,
-            maxBitrateMbps: null,
-          }).catch(() => {});
-        }
-      }
-    }
-    return hz;
-  });
+  // Selection already awaits this promise before choosing the initial rate.
+  const viewerHzReady = measureViewerHz().then((hz) => { viewerHz = hz; });
 
   const prefKey = () => 'tailremote.display.' + display.id;
   function save() {
@@ -369,6 +349,8 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     const prevSession = current;
     const prevCodec = prefs?.codec;
+    const prevResolution = prefs?.resolution;
+    const prevPortrait = display && display.pixelHeight > display.pixelWidth;
     display = next;
     syncCursorBaked();
     let saved = {};
@@ -377,12 +359,7 @@ function startViewer() {
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
-    if (saved.dataSaver === undefined) {
-      const oldBitrate = String(saved.maxBitrate ?? '');
-      prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
-    } else {
-      prefs.dataSaver = Boolean(prefs.dataSaver);
-    }
+    Object.assign(prefs, restoreQuality(saved, phoneViewer, host));
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
@@ -408,6 +385,9 @@ function startViewer() {
       prevSession.pc?.connectionState === 'connected' &&
       !hostUpdating &&
       prevCodec === prefs.codec &&
+      prevResolution === prefs.resolution &&
+      prevPortrait === (display.pixelHeight > display.pixelWidth) &&
+      !prevSession.qualityPending && !prevSession.scaled &&
       !(prefs.audio && !prevSession.audio)
     ) {
       try {
@@ -521,7 +501,7 @@ function startViewer() {
     resetStartupRecovery();
     resetHevcAutoFallback();
     prefs.codec = 'H264';
-    prefs.dataSaver = true;
+    Object.assign(prefs, preset('saver'));
     prefs.fps = streamMode(prefs).fps;
     save();
     refreshBadges();

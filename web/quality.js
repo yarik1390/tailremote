@@ -1,0 +1,101 @@
+// TailRemote Adaptive · 2026-12-15. All rates are ceilings. TailRTC still
+// controls the actual encoder target and packet pacing below those ceilings.
+export const rates = [30, 60, 90, 120];
+export const profiles = {
+  smart:   ['Smart Quality',  90, 35, 1440, true],
+  mobile:  ['Mobile',         30,  5,  720, true],
+  office:  ['Office',         60, 16, 1080, true],
+  balanced:['Balanced',       60, 28, 1440, true],
+  smooth:  ['Ultra Smooth',  120, 45, 1440, true],
+  ultra:   ['Ultra Quality',  60, 70, 2160, true],
+  lan:     ['LAN Extreme',   120,100, 2160, false],
+  latency: ['Low Latency',   120, 24, 1080, true],
+  clarity: ['Desktop Clarity',30, 35,    0, true],
+  auto:    ['Maxxing',       120, null,  0, false],
+  saver:   ['Data Saver',     30,  3,    0, false],
+  custom:  ['Custom',         60, 25, 1080, false],
+};
+
+export function bitrateCeiling(host) {
+  return host?.maxVideoMbps === 100 ? 100 : 50;
+}
+
+export function preset(profile, host) {
+  const [, fpsLimit, bitrate, resolution, adaptive] = profiles[profile];
+  return { profile, fpsLimit, bitrate: bitrate === null ? null : Math.min(bitrate, bitrateCeiling(host)),
+    resolution, adaptive, dataSaver: profile === 'saver' };
+}
+
+export function restoreQuality(saved, phone, host) {
+  if (saved.profile === 'custom') {
+    const settings = preset('custom');
+    if (rates.includes(saved.fpsLimit)) settings.fpsLimit = saved.fpsLimit;
+    if (Number.isInteger(saved.bitrate) && saved.bitrate >= 1 && saved.bitrate <= bitrateCeiling(host))
+      settings.bitrate = saved.bitrate;
+    if ([0, 720, 1080, 1440, 2160].includes(saved.resolution)) settings.resolution = saved.resolution;
+    settings.adaptive = saved.adaptive === true;
+    return settings;
+  }
+  if (Object.hasOwn(profiles, saved.profile)) return preset(saved.profile, host);
+  if (saved.dataSaver === true || (saved.dataSaver == null &&
+      (['1', '6'].includes(String(saved.maxBitrate)) || saved.fps <= 30))) return preset('saver');
+  if (saved.dataSaver === false) return preset('auto');
+  return preset(phone ? 'mobile' : 'smart');
+}
+
+export function streamLimits(prefs, available, level = 0) {
+  const ceiling = Math.min(prefs.fpsLimit, available.at(-1) || 60);
+  const step = prefs.adaptive ? level : 0;
+  const fps = Math.min(ceiling, [120, 60, 30, 30][step]);
+  const maxBitrateMbps = prefs.bitrate === null ? null :
+    Math.max(1, Math.round(prefs.bitrate * [1, 0.7, 0.45, 0.25][step]));
+  // Keep text at native resolution in Clarity, even under pressure.
+  const scale = prefs.profile === 'clarity' ? 100 : [100, 100, 75, 50][step];
+  return { fps, maxBitrateMbps, scale };
+}
+
+export function captureBounds(display, resolution, touch, screenWidth, screenHeight, dpr) {
+  const portrait = display.pixelHeight > display.pixelWidth;
+  let w = touch ? 3840 : Math.floor(screenWidth * dpr / 2) * 2;
+  let h = touch ? 2160 : Math.floor(screenHeight * dpr / 2) * 2;
+  if (!(w >= 320 && h >= 320)) w = h = Infinity;
+  if (touch && portrait) [w, h] = [h, w];
+  if (resolution) {
+    const wide = Math.round(resolution * 8 / 9) * 2;
+    w = Math.min(w, portrait ? resolution : wide);
+    h = Math.min(h, portrait ? wide : resolution);
+  }
+  return Number.isFinite(w) ? { maxWidth: w, maxHeight: h } : {};
+}
+
+// One sample per visible second. Ignore sparse/idle desktop samples. A stable
+// long-distance RTT alone isn't evidence of congestion. Use sustained changes.
+export function createGovernor() {
+  let level = 0, bad = 0, good = 0, last = 0, floor = null, target = null;
+  return function sample({ now, pktsDelta, framesDroppedDelta, lossPct, rtt, jitter }, profile) {
+    if (!Number.isFinite(now) || now <= last) return null;
+    if (now - last > 3500) { bad = good = 0; floor = null; }
+    last = now;
+    if (pktsDelta < 15) { bad = good = 0; return null; }
+    const validRtt = Number.isFinite(rtt) && rtt >= 0;
+    if (validRtt) floor = floor === null ? rtt : Math.min(rtt, floor + 0.25);
+    const queue = validRtt ? rtt - floor : 0;
+    const j = Number.isFinite(jitter) ? Math.max(0, jitter) : null;
+    const stressed = lossPct >= 2 || framesDroppedDelta >= 4 || j >= 35 || queue >= 60;
+    const stable = lossPct < 0.4 && framesDroppedDelta <= 1 && j < 15 && queue < 20;
+    bad = stressed ? bad + 1 : 0;
+    good = stable ? good + 1 : 0;
+    if (bad >= 3 && level < 3) { level++; bad = 0; }
+    if (good >= 12 && level > 0) { level--; good = 0; }
+
+    // Browser hints only. Attack fast, release slowly, quantize to 5 ms.
+    if (j !== null || validRtt) {
+      const low = profile === 'latency';
+      const base = (validRtt ? Math.min(12, rtt * 0.1) : 0) + (j ?? 6) * (low ? 1 : 1.7);
+      const desired = Math.min(low ? 30 : 80, 5 * Math.round((base + (stressed ? 10 : 0)) / 5));
+      if (target === null || desired > target) target = desired;
+      else if (!stressed) target = Math.max(desired, target - 5);
+    }
+    return { level, target };
+  };
+}

@@ -247,6 +247,11 @@ static void testSoftwareBgraToNv12Scaled() {
 }
 
 int main() {
+    CHECK(adaptivePixelSize({2560, 1440}, 75).width == 1920);
+    CHECK(adaptivePixelSize({2560, 1440}, 50).height == 720);
+    CHECK(adaptivePixelSize({1080, 1920}, 100).height == 1920);
+    CHECK(adaptivePixelSize({1366, 768}, 75).width == 1024);
+    CHECK(adaptivePixelSize({1920, 1080}, 0).width == 1920);
     testApple5kH264();
     testApple5kAnd6kHevc();
     testUltrawideAndStandardResolutions();
