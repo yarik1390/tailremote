@@ -581,7 +581,7 @@ function startViewer() {
   });
 
   const zoom = touchViewer ? createZoom(stage, video) : createDesktopView(stage, video, $('desktopExtent'), () => (
-    display && display.width > 0 ? display.pixelWidth / display.width : devicePixelRatio
+    display && display.width > 0 ? display.pixelWidth / display.width : 1
   ));
   transfer = installTransfer({
     stage,
