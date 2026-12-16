@@ -39,7 +39,7 @@ public:
                     std::string* err = nullptr, bool isStaticSettle = false);
     void setBitrate(int bitrate);
     bool needsFpsReopen(int fps, int bitrate) const {
-        return requiresFpsReopen(fps_, fps, nvencH264_, width_, height_, bitrate);
+        return requiresFpsReopen(fps_, fps, nvenc_, width_, height_, bitrate);
     }
     bool checkVideoQueue() const { return tuning_.checkVideoQueue; }
     const std::string& friendlyName() const { return friendlyName_; }
@@ -82,7 +82,7 @@ private:
     bool async_ = false;
     bool software_ = false;
     bool intelVbr_ = false;
-    bool nvencH264_ = false;
+    bool nvenc_ = false;
     EncoderTuning tuning_{};
     bool providesSamples_ = false;
     bool pendingNeedInput_ = false;

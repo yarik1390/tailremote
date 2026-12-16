@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Preview 2.1.0-adaptive.8 · 15 December 2026 · Windows x64
+Preview 2.1.0-adaptive.8 · 16 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -25,7 +25,7 @@ Use Quit from the tray to stop access. Closing the panel can leave the host runn
 - The viewer checks H.264 Main decoder levels alongside High and Constrained Baseline. It also checks Baseline on devices that offer only that profile. Mobile with Automatic selected compares the sizes available from H.264 and efficient HEVC. It favors the higher resolution and keeps HEVC for ties. If a browser rejects an upgrade, the viewer can still try the other codec separately.
 - Switching to Mobile Auto or moving it to a larger display can briefly reconnect the viewer to check the decoder limits. On Mobile, **Try H.264 (Low Bitrate)** temporarily requests up to 720p at 30 fps and 3 Mbps. This retry follows that display through reconnects and display changes in the same page. Reloading returns to Mobile unless you edit the stream settings. Changing just the codec during a retry saves the displayed 720p limit as Custom.
 - **Desktop Clarity** and **Mobile** now start at up to 3 Mbps. This reduces the opening burst on a slow link.
-- On NVIDIA hardware, Windows tunes H.264 streams opened at 30 fps, at least 900 pixels on the shorter side and at least 3 Mbps. It requests a minimum quantizer of 17 and a periodic keyframe every 1,800 frames (one minute at 30 fps). Recovery requests still force a keyframe on the next submitted frame. A congested sender can wait for older video packets to drain before sampling the desktop again, for up to one second since the previous frame.
+- On NVIDIA hardware, Windows tunes H.264 and HEVC streams opened at 30 fps, at least 900 pixels on the shorter side and at least 3 Mbps. It requests a minimum quantizer of 17 for sharper text. H.264 requests a periodic keyframe every 1,800 frames (one minute at 30 fps). HEVC keeps its existing 7,200-frame interval. Recovery requests still force a keyframe on the next submitted frame. A congested sender can wait for older video packets to drain before sampling the desktop again, for up to one second since the previous frame.
 - These streams use the driver's constant bitrate mode with a target that follows congestion control. This avoids an NVIDIA Media Foundation behavior where the initial peak limit can stay in effect after a live change. A live 60 to 30 fps change reopens the encoder when the same size and bitrate conditions hold. A still frame can use the unused time between captures to refine text while the transport continues pacing packets.
 
 ## Changes in Previews 6 and 7

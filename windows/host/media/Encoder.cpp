@@ -98,7 +98,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
 
     software_ = (backend == "h264_mf_software");
     intelVbr_ = false;
-    bool nvenc = false;
+    nvenc_ = false;
     const bool hevc = backend.starts_with("hevc_");
     if (!encodeDevice) encodeDevice = device;
     encodeDevice_ = encodeDevice;
@@ -151,7 +151,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         UINT vendorId = 0;
         if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
         intelVbr_ = (vendorId == 0x8086);
-        nvenc = (vendorId == 0x10DE);
+        nvenc_ = (vendorId == 0x10DE);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
             return false;
@@ -241,18 +241,17 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     mft_.As(&codecApi_);
-    nvencH264_ = nvenc && !hevc;
-    tuning_ = encoderTuning(nvenc, hevc, w, h, fps_, targetBitrate_);
+    tuning_ = encoderTuning(nvenc_, hevc, w, h, fps_, targetBitrate_);
     // Some NVIDIA MFTs acknowledge live max-rate writes but retain the
     // opening VBR peak. In CBR mode the mean follows TailRTC's live target.
-    const UINT32 rcMode = (intelVbr_ || (nvenc && !tuning_.dynamicCbr))
+    const UINT32 rcMode = (intelVbr_ || (nvenc_ && !tuning_.dynamicCbr))
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (intelVbr_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else {
-        if (nvenc) setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning_.minQP);
+        if (nvenc_) setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning_.minQP);
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }
     applyBitrate(targetBitrate_);
@@ -318,7 +317,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (intelVbr_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
-    } else if (nvenc) {
+    } else if (nvenc_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuning_.minQP);
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }

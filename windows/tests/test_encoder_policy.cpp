@@ -4,7 +4,7 @@ using tv::encoderTuning;
 using tv::requiresFpsReopen;
 using tv::shouldDeferCapture;
 
-// Encoder choice must not affect the HEVC defaults or the software path.
+// Higher-rate HEVC and the software path retain their original settings.
 static_assert(encoderTuning(true, true, 1920, 1080, 60, 3000000).gopFrames == 7200);
 static_assert(encoderTuning(true, true, 1920, 1080, 60, 3000000).minQP == 20);
 static_assert(encoderTuning(false, false, 1920, 1080, 60, 3000000).gopFrames == 240);
@@ -26,21 +26,36 @@ static_assert(encoderTuning(true, false, 900, 1600, 30, 3000000).gopFrames == 18
 static_assert(encoderTuning(true, false, 1600, 898, 30, 3000000).minQP == 20);
 static_assert(encoderTuning(true, false, 1920, 1080, 30, 2999999).minQP == 20);
 static_assert(encoderTuning(false, false, 1920, 1080, 30, 3000000).gopFrames == 120);
-static_assert(encoderTuning(true, true, 1920, 1080, 30, 3000000).gopFrames == 7200);
 static_assert(saver.minQP == 20 && saver.gopFrames == 120);
 static_assert(custom.minQP == 20 && custom.gopFrames == 240);
 static_assert(encoderTuning(true, false, 720, 1280, 60, 8000000).minQP == 20);
 static_assert(text.checkVideoQueue);
 static_assert(encoderTuning(true, false, 1440, 2560, 30, 5000000).checkVideoQueue);
 static_assert(!desktop.checkVideoQueue && !phone.checkVideoQueue && !saver.checkVideoQueue);
-static_assert(!encoderTuning(true, true, 1920, 1080, 30, 3000000).checkVideoQueue);
 static_assert(!encoderTuning(false, false, 1920, 1080, 30, 3000000).checkVideoQueue);
 static_assert(!encoderTuning(true, false, 1920, 1080, 30, 2999999).checkVideoQueue);
 static_assert(text.dynamicCbr && encoderTuning(true, false, 1440, 2560, 30, 5000000).dynamicCbr);
 static_assert(!desktop.dynamicCbr && !phone.dynamicCbr && !saver.dynamicCbr && !custom.dynamicCbr);
-static_assert(!encoderTuning(true, true, 1920, 1080, 30, 3000000).dynamicCbr);
 static_assert(!encoderTuning(false, false, 1920, 1080, 30, 3000000).dynamicCbr);
 static_assert(!encoderTuning(true, false, 1920, 1080, 30, 2999999).dynamicCbr);
+
+// Mobile Auto can negotiate HEVC. Keep its long refresh interval and
+// apply the same backpressure and live bitrate policy as H.264 at 30 fps.
+constexpr auto hevcMobile = encoderTuning(true, true, 2560, 1440, 30, 3000000);
+static_assert(hevcMobile.dynamicCbr && hevcMobile.checkVideoQueue);
+static_assert(hevcMobile.minQP == 17 && hevcMobile.gopFrames == 7200);
+static_assert(encoderTuning(true, true, 1080, 1920, 30, 5000000).dynamicCbr);
+static_assert(encoderTuning(true, true, 1600, 900, 30, 3000000).checkVideoQueue);
+constexpr bool originalHevc(bool nvenc, int height, int fps, int bitrate) {
+    const auto t = encoderTuning(nvenc, true, 1920, height, fps, bitrate);
+    return !t.dynamicCbr && !t.checkVideoQueue && t.minQP == 20 &&
+           t.gopFrames == std::min(7200, fps * 240);
+}
+static_assert(originalHevc(true, 898, 30, 3000000));
+static_assert(originalHevc(true, 1080, 30, 2999999));
+static_assert(originalHevc(true, 1080, 24, 5000000));
+static_assert(originalHevc(true, 1080, 60, 5000000));
+static_assert(originalHevc(false, 1080, 30, 5000000));
 
 // A manual 60 to 30 fps edit at full size should get the same rate
 // control as opening at 30. Avoid a new keyframe for a congestion cut.

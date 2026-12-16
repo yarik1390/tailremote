@@ -37,27 +37,30 @@ struct EncoderTuning {
     bool checkVideoQueue = false;
 };
 
-// Let NVENC retain finer text edges on full-size H.264 desktop streams.
-// The 30 fps encoder produces larger keyframes that take longer to send
-// on slow links. Limit periodic refreshes to once per minute at 30 fps.
-// Recovery requests still force a keyframe on the next submitted sample.
-inline constexpr EncoderTuning encoderTuning(bool nvenc, bool hevc, int width, int height,
-                                             int fps, int bitrate) {
-    if (hevc) return {20, std::min(7200, fps * 240)};
-    if (nvenc && std::min(width, height) >= 900 && bitrate >= 3000000) {
-        if (fps == 30) return {17, fps * 60, true, true};
-        if (fps >= 60) return {17, fps * 8};
-    }
-    return {20, fps * 4};
+inline constexpr bool useDesktopNvencTuning(bool nvenc, int width, int height, int bitrate) {
+    return nvenc && std::min(width, height) >= 900 && bitrate >= 3000000;
 }
 
-inline constexpr bool requiresFpsReopen(int openedFps, int fps, bool nvencH264,
+// At 30 fps a large keyframe can keep the sender busy for several frames.
+// Follow live bitrate changes and wait for queued video with either codec.
+// Retain the longer HEVC refresh interval. Recovery can still request a keyframe.
+inline constexpr EncoderTuning encoderTuning(bool nvenc, bool hevc, int width, int height,
+                                             int fps, int bitrate) {
+    const int gop = hevc ? std::min(7200, fps * 240) : fps * 4;
+    if (useDesktopNvencTuning(nvenc, width, height, bitrate)) {
+        if (fps == 30) return {17, hevc ? gop : fps * 60, true, true};
+        if (!hevc && fps >= 60) return {17, fps * 8};
+    }
+    return {20, gop};
+}
+
+inline constexpr bool requiresFpsReopen(int openedFps, int fps, bool nvenc,
                                         int width, int height, int bitrate) {
     if (fps == openedFps) return false;
     if (fps > openedFps || fps * 2 < openedFps) return true;
     // At exactly half rate the existing encoder can normally be reused.
     // Entering the 30 fps NVENC policy also changes the MFT's rate mode.
-    return fps == 30 && encoderTuning(nvencH264, false, width, height, fps, bitrate).dynamicCbr;
+    return fps == 30 && useDesktopNvencTuning(nvenc, width, height, bitrate);
 }
 
 // Aim for about 48 ms at 1200 bytes per packet, with a 4 to 48 packet limit.
