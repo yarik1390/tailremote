@@ -149,6 +149,9 @@ body.view-mode {
   pointer-events: none;
   display: block;
 }
+#screen.pixelScale {
+  image-rendering: pixelated;
+}
 #screen.kb-pan {
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1612,6 +1615,19 @@ dialog select:hover {
 .segmented button[aria-pressed='true'] {
   background: var(--accent-soft);
   color: var(--accent-ink);
+}
+#touchScale .field {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#touchScale .segmented {
+  flex: 1 1 max-content;
+}
+#touchScale button {
+  flex: 1 1 auto;
+  min-width: 44px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
 }
 .field {
   display: flex;

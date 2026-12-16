@@ -99,6 +99,77 @@ def check_phone_zoom(page):
         assert all(abs(a - b) <= 1 for a, b in zip(current, zoomed)), (current, zoomed)
     assert page.evaluate('offers.length === 1')
 
+    def show_scale():
+        page.evaluate('document.querySelector("#displayButton").click()')
+        page.locator('#touchScale').wait_for()
+
+    def choose(value):
+        page.locator(f'#touchScale button[value="{value}"]').tap()
+        page.wait_for_function('!document.querySelector("#panel").open')
+
+    # On a 780-device-pixel screen the initial 640px video already fills
+    # more than one device pixel per decoded pixel. Offer only useful steps.
+    before = page.evaluate('[offers.length, changes.length, JSON.stringify(localStorage)]')
+    show_scale()
+    actual = page.locator('#touchScale button[value="1"]')
+    assert actual.is_disabled()
+    choose(0)
+    assert abs(page.evaluate('videoRect()[2]') - page.viewport_size['width']) <= 1
+    show_scale()
+    assert page.get_by_role('button', name='Fit', exact=True).get_attribute('aria-pressed') == 'true'
+    page.evaluate('senderCanvas.width=1280; senderCanvas.height=720')
+    page.wait_for_function('document.querySelector("#screen").videoWidth === 1280')
+    page.wait_for_function('!document.querySelector(\'#touchScale button[value="1"]\').disabled')
+    for ratio in [1, 2]:
+        choose(ratio)
+        assert abs(page.evaluate('videoRect()[2] * devicePixelRatio') - 1280 * ratio) <= 1
+        assert page.locator('#screen').evaluate(
+            'v=>v.style.width === "1280px" && getComputedStyle(v).imageRendering === "pixelated"')
+        if ratio == 1:
+            # Start the keyboard pan just before a real decoded-frame resize.
+            # Inspect the first paint, before a stale 200 ms transform can finish.
+            rects = page.evaluate("""async () => {
+              const v = document.querySelector('#screen'), bar = document.querySelector('#keyBar');
+              const original = videoRect(), vv = window.visualViewport;
+              let panning = false;
+              const resized = new Promise(resolve => {
+                v.addEventListener('resize', () => {
+                  Object.defineProperty(vv, 'height', {configurable:true, value:300});
+                  bar.hidden = false;
+                  vv.dispatchEvent(new Event('resize'));
+                  panning = v.classList.contains('kb-pan') && getComputedStyle(v).transitionDuration !== '0s';
+                }, {once:true, capture:true});
+                v.addEventListener('resize', () => requestAnimationFrame(() =>
+                  resolve([original, videoRect(), panning, v.classList.contains('kb-pan')])), {once:true});
+              });
+              senderCanvas.width=960; senderCanvas.height=540;
+              try {
+                return await Promise.race([resized, new Promise((_,reject) =>
+                  setTimeout(() => reject(Error('Timed out waiting for 960px frame')),5000))]);
+              } finally {
+                delete vv.height;
+                bar.hidden = true;
+                vv.dispatchEvent(new Event('resize'));
+              }
+            }""")
+            old, resized, panning, animating = rects
+            assert panning and not animating, rects
+            assert abs(old[2] - resized[2]) < 1 and abs(old[3] - resized[3]) < 1, rects
+            page.evaluate('senderCanvas.width=1280; senderCanvas.height=720')
+            page.wait_for_function('document.querySelector("#screen").videoWidth === 1280 && '
+                                   'document.querySelector("#screen").classList.contains("pixelScale")')
+        show_scale()
+        assert page.locator(f'#touchScale button[value="{ratio}"]').get_attribute('aria-pressed') == 'true'
+    assert page.evaluate('panelContent.scrollWidth <= panelContent.clientWidth + 1')
+    assert page.locator('#touchScale button').evaluate_all(
+        'buttons => buttons.length === 3 && buttons.every(b => b.offsetHeight >= 44 && b.offsetWidth >= 44)')
+    choose(0)
+    assert page.locator('#screen').evaluate('v=>getComputedStyle(v).imageRendering === "auto"')
+    page.evaluate('senderCanvas.width=640; senderCanvas.height=360')
+    page.wait_for_function('document.querySelector("#screen").videoWidth === 640 && '
+                           'Math.abs(videoRect()[2] - innerWidth) <= 1')
+    assert page.evaluate('[offers.length, changes.length, JSON.stringify(localStorage)]') == before
+
 
 def check(browser, phone):
     viewport = dict(width=390, height=844) if phone else dict(width=1440, height=900)

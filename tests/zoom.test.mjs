@@ -28,6 +28,7 @@ function createHarness({ stageRect = { left: 0, top: 0, width: 412, height: 915 
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
+      toggle: (c, on) => on ? classes.add(c) : classes.delete(c),
       contains: (c) => classes.has(c),
     },
     addEventListener: (type, fn) => add(videoListeners, type, fn),
@@ -84,6 +85,210 @@ function createHarness({ stageRect = { left: 0, top: 0, width: 412, height: 915 
 function assertNear(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-6, `expected ${actual} to be near ${expected}`);
 }
+
+test('touch scale uses decoded pixels and aligns the image on fractional-density screens', () => {
+  const dpr = 2.625;
+  const h = createHarness({
+    stageRect: { left: 3, top: 5, width: 412, height: 915 },
+    videoWidth: 2560, videoHeight: 1440, dpr,
+  });
+  assertNear(h.view.fitPixelRatio, 412 * dpr / 2560);
+  for (const ratio of [1, 2]) {
+    h.view.setPixelRatio(ratio);
+    const r = h.view.frame;
+    assertNear(r.width * dpr, 2560 * ratio);
+    assertNear(r.height * dpr, 1440 * ratio);
+    for (const offset of [r.left, r.top]) assertNear(offset * dpr, Math.round(offset * dpr));
+    const focal = h.focalPoint();
+    assert.ok(Math.abs(focal.u - 0.5) * r.width * dpr <= 1);
+    assert.ok(Math.abs(focal.v - 0.5) * r.height * dpr <= 1);
+  }
+  h.view.panBy(-145, 30);
+  h.view.setPixelRatio(0);
+  assert.equal(h.view.scale, 1);
+  assertNear(h.view.frame.left, 3);
+  assertNear(h.focalPoint().v, 0.5);
+  h.setVideoSize(0, 0, 'emptied');
+  h.setVideoSize(2560, 1440);
+  assert.equal(h.view.scale, 1);
+});
+
+test('pixel shortcuts avoid resizing the source twice, while Fit and pinch stay smooth', () => {
+  const dpr = 2.625;
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr });
+  const { video, view } = h;
+  const assertRendering = (sharp, width) => {
+    assert.equal(video.classList.contains('pixelScale'), sharp);
+    assertNear(parseFloat(video.style.width), width);
+    const transform = Number(video.style.transform.match(/scale\(([^)]+)\)/)[1]);
+    assertNear(parseFloat(video.style.width) * transform, view.frame.width);
+    assertNear(parseFloat(video.style.height) * transform, view.frame.height);
+  };
+  assertRendering(false, 412);
+  for (const ratio of [1, 2]) {
+    view.setPixelRatio(ratio);
+    assertRendering(true, 2560);
+    assertNear(view.frame.width * dpr, 2560 * ratio);
+    const left = view.frame.left;
+    for (let i = 0; i < 10; ++i) view.panBy(-0.1, 0);
+    assert.ok(Math.abs((view.frame.left - left + 1) * dpr) < 1);
+    assertRendering(true, 2560);
+    h.setVideoSize(0, 0, 'emptied');
+    h.setVideoSize(2560, 1440);
+    assertRendering(true, 2560);
+    h.setVideoSize(1920, 1080);
+    assertRendering(false, 412);
+    assertNear(view.frame.width * dpr, 2560 * ratio);
+    h.setVideoSize(2560, 1440);
+    assertRendering(true, 2560);
+    assert.equal(view.selectedPixelRatio, ratio);
+    view.zoomAt(2.7, { x: 150, y: 440 });
+    assertRendering(false, 412);
+    view.setPixelRatio(2);
+    view.setPixelRatio(0);
+    assertRendering(false, 412);
+  }
+});
+
+test('pixel rendering follows the selected ratio through rotation, density and keyboard panning', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 3 });
+  h.view.setPixelRatio(2);
+  h.setStageRect({ left: 0, top: 0, width: 915, height: 412 });
+  window.devicePixelRatio = 2.625;
+  h.triggerWindowResize();
+  h.view.setKeyboardInset(200, 320);
+  for (const axis of ['left', 'top']) {
+    const n = h.view.frame[axis] * window.devicePixelRatio;
+    assertNear(n, Math.round(n));
+  }
+  assert.ok(h.video.classList.contains('pixelScale'));
+  assertNear(h.view.frame.width * window.devicePixelRatio, 5120);
+  h.view.setKeyboardInset(0);
+  h.view.setPixelRatio(0);
+  assert.equal(h.video.classList.contains('pixelScale'), false);
+});
+
+test('pixel alignment covers both edges of an overflowing image on a fractional stage', () => {
+  const stageRect = { left: 3.625, top: 17.375, width: 412.3, height: 310.5 };
+  const dpr = 2.625;
+  for (const edge of [0, 1]) {
+    const h = createHarness({ stageRect, videoWidth: 2560, videoHeight: 1440, dpr });
+    h.view.setPixelRatio(2, {
+      x: stageRect.left + edge * stageRect.width,
+      y: stageRect.top + edge * stageRect.height,
+    });
+    const r = h.view.frame;
+    for (const [pos, size] of [['left', 'width'], ['top', 'height']]) {
+      assertNear(r[pos] * dpr, Math.round(r[pos] * dpr));
+      assert.ok(r[pos] <= stageRect[pos]);
+      assert.ok(r[pos] + r[size] >= stageRect[pos] + stageRect[size]);
+    }
+  }
+});
+
+test('pixel shortcuts accept exact fit despite floating point rounding', () => {
+  for (const width of [640, 640.0000000000001]) {
+    const h = createHarness({ stageRect: { left: 0, top: 0, width, height: 500 },
+      videoWidth: 1280, videoHeight: 720, dpr: 2 });
+    h.view.setPixelRatio(2);
+    assertNear(h.view.scale, 2);
+    h.view.setPixelRatio(1);
+    assertNear(h.view.scale, 1);
+    assert.equal(h.view.selectedPixelRatio, 1);
+    assert.ok(h.video.classList.contains('pixelScale'));
+    h.setStageRect({ left: 0, top: 0, width: 390, height: 844 });
+    assertNear(h.view.frame.width * 2, 1280);
+    assert.equal(h.view.selectedPixelRatio, 1);
+    h.view.setPixelRatio(0);
+    assert.equal(h.view.selectedPixelRatio, 0);
+    assert.ok(!h.video.classList.contains('pixelScale'));
+  }
+});
+
+test('a shortcut equal to Fit stays at Fit after a temporary downscale', () => {
+  const h = createHarness({ stageRect: { left: 0, top: 0, width: 400, height: 810 },
+    videoWidth: 800, videoHeight: 450, dpr: 2 });
+  h.view.setPixelRatio(1);
+  h.setVideoSize(640, 360);
+  assertNear(h.view.frame.width, 400);
+  h.setVideoSize(800, 450);
+  assertNear(h.view.frame.width, 400);
+  assert.equal(h.view.selectedPixelRatio, 1);
+});
+
+test('changing video drawing size stops keyboard animation without losing the revealed position', () => {
+  const h = createHarness({ stageRect: { left: 0, top: 0, width: 390, height: 844 },
+    videoWidth: 1280, videoHeight: 720, dpr: 2 });
+  h.view.setPixelRatio(1);
+  const original = h.view.frame;
+  h.view.setKeyboardInset(340, 580);
+  assert.ok(h.video.classList.contains('kb-pan'));
+  const panned = h.view.frame;
+  h.setVideoSize(960, 540);
+  assert.ok(!h.video.classList.contains('kb-pan'));
+  assert.deepEqual(h.view.frame, panned);
+  h.view.setKeyboardInset(0);
+  assert.deepEqual(h.view.frame, original);
+});
+
+test('a pinch cancels a pending pixel shortcut even when the previous resolution returns', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 2 });
+  h.view.setPixelRatio(1);
+  h.setVideoSize(1920, 1080);
+  assert.equal(h.view.selectedPixelRatio, null);
+  h.view.zoomAt(h.view.scale, { x: 200, y: 400 });
+  h.setVideoSize(2560, 1440);
+  assert.equal(h.view.selectedPixelRatio, null);
+  assert.ok(!h.video.classList.contains('pixelScale'));
+  h.setVideoSize(0, 0, 'emptied');
+  assert.equal(h.view.selectedPixelRatio, null);
+});
+
+test('a touch scale shortcut keeps the visible trackpad cursor over the same content', () => {
+  const h = createHarness({ stageRect: { left: 14, top: 3, width: 640, height: 360 }, dpr: 1.5 });
+  const cursor = { x: 466, y: 120 };
+  const location = () => {
+    const { frame } = h.view;
+    return [(cursor.x - frame.left) / frame.width, (cursor.y - frame.top) / frame.height];
+  };
+  const [u, v] = location();
+  h.view.setPixelRatio(2, cursor);
+  assertNear(location()[0], u);
+  assertNear(location()[1], v);
+  h.view.zoomAt(3, cursor);
+  assertNear(h.view.scale, 3);
+  assertNear(location()[0], u);
+  assertNear(location()[1], v);
+});
+
+test('scale actions follow real size changes and never shrink a stream below fit', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 2 });
+  const ratios = [];
+  h.view.onResize = () => ratios.push(h.view.fitPixelRatio);
+  h.view.setPixelRatio(1);
+  h.view.panBy(-37, 0);
+  const before = h.view.frame;
+  h.setVideoSize(1920, 1080);
+  assertNear(before.width, h.view.frame.width);
+  assertNear(before.left, h.view.frame.left);
+  h.view.setPixelRatio(1);
+  assertNear(h.view.frame.width, 960);
+  h.setVideoSize(640, 360);
+  assertNear(h.view.fitPixelRatio, 824 / 640);
+  const zoomed = h.view.scale;
+  for (const value of [1, -1, NaN, Infinity, undefined]) {
+    h.view.setPixelRatio(value);
+    assertNear(h.view.scale, zoomed);
+  }
+  h.view.setPixelRatio(0);
+  assertNear(h.view.scale, 1);
+  h.setVideoSize(0, 0, 'emptied');
+  assert.equal(h.view.fitPixelRatio, null);
+  h.view.setPixelRatio(2);
+  assert.equal(h.view.frame, null);
+  h.setVideoSize(1920, 1080);
+  assert.deepEqual(ratios, [824 / 1920, 824 / 640, null, 824 / 1920]);
+});
 
 for (const { name, native, reduced } of [
   { name: 'landscape', native: [2560, 1440], reduced: [1920, 1080] },

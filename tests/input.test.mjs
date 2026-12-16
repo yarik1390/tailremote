@@ -135,6 +135,43 @@ function createStageHarness(extraOpts = {}) {
   return { sent, input, stage, dispatchKey, dispatchPaste, dispatchStage, dispatchWindow };
 }
 
+test('touch scale anchors only to a visible trackpad cursor without sending input', () => {
+  let drawn = true;
+  const touchCursor = {
+    hidden: true, style: {}, classList: { remove() {} },
+    getClientRects() { return drawn ? [{}] : []; },
+  };
+  const zoom = {
+    frame: { left: -180, top: -50, width: 800, height: 500 },
+    viewport: { left: 20, top: 10, right: 420, bottom: 310, width: 400, height: 300 },
+    scale: 2,
+  };
+  let mode = 'trackpad';
+  const { sent, input, dispatchWindow } = createStageHarness({
+    zoom, touchViewer: true, touchCursor, mode: () => mode,
+  });
+  input.syncCursor();
+  assert.deepEqual(input.getZoomAnchor(), { x: 220, y: 200 });
+  drawn = false; // CSS can hide the overlay when the host includes its own cursor.
+  assert.equal(input.getZoomAnchor(), undefined);
+  drawn = true;
+  zoom.keyboardInset = 135;
+  assert.equal(input.getZoomAnchor(), undefined);
+  zoom.keyboardInset = 0;
+  assert.deepEqual(input.getZoomAnchor(), { x: 220, y: 200 });
+  zoom.frame.left = 40;
+  assert.equal(input.getZoomAnchor(), undefined);
+  zoom.frame.left = -180;
+  mode = 'direct';
+  input.syncCursor();
+  assert.equal(input.getZoomAnchor(), undefined);
+  mode = 'trackpad';
+  input.syncCursor();
+  dispatchWindow('pointermove', { pointerType: 'mouse' });
+  assert.equal(input.getZoomAnchor(), undefined);
+  assert.deepEqual(sent, []);
+});
+
 test('hardwareKey forwards Chromium dead keys (keyCode 229, key === "Dead")', () => {
   const { sent, dispatchKey } = createStageHarness();
 

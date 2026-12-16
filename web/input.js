@@ -536,6 +536,16 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       const { frame } = zoom;
       return frame ? frame.top + state.pos.y * frame.height : null;
     },
+    getZoomAnchor() {
+      const { frame, viewport } = zoom;
+      // The host can embed the cursor, hiding this overlay through CSS.
+      if (!frame || !touchCursor || touchCursor.hidden || !touchCursor.getClientRects().length) return;
+      const x = frame.left + state.pos.x * frame.width;
+      const y = frame.top + state.pos.y * frame.height;
+      const bottom = viewport.bottom - (zoom.keyboardInset || 0);
+      if (x >= viewport.left && x <= viewport.right && y >= viewport.top && y <= bottom)
+        return { x, y };
+    },
     keyTap,
     keyCombo(modCode, keyCode) {
       const bit = modifierBits[modCode] || 0;

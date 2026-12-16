@@ -46,17 +46,52 @@ export function createZoom(stage, video) {
     return Math.max(viewLength - imageLength - keyboardInset, Math.min(0, start));
   }
 
-  let onChange = null;
+  let onChange = null, onResize = null;
+  let alignPixels = false, pixelScale = false, drawWidth = 0, drawHeight = 0;
+  let panX = 0, panY = 0;
+
+  function snap(start, origin, viewLength, imageLength, inset = 0) {
+    let px = Math.round((origin + start) * dpr);
+    if (imageLength > viewLength) {
+      const lower = Math.ceil((origin + viewLength - imageLength - inset) * dpr);
+      const upper = Math.floor(origin * dpr);
+      if (lower > upper) return start;
+      px = Math.max(lower, Math.min(upper, px));
+    }
+    return px / dpr - origin;
+  }
 
   function place(nextScale, u, v, point) {
     scale = nextScale;
     const width = baseWidth * scale;
     const height = baseHeight * scale;
-    const x = offset(point.x - viewport.left - u * width, viewport.width, width);
-    const y = offsetY(point.y - viewport.top - v * height, viewport.height, height);
+    // Keep unsnapped pan coordinates so small finger movements accumulate.
+    panX = offset(point.x - viewport.left - u * width, viewport.width, width);
+    panY = offsetY(point.y - viewport.top - v * height, viewport.height, height);
+    const ratio = width * dpr / sourceWidth;
+    const sharp = alignPixels && (Math.abs(ratio - 1) < 1e-6 || Math.abs(ratio - 2) < 1e-6);
+    // Avoid a second resize from a rounded, phone-sized video rectangle.
+    // A live resolution change can make the current pixel ratio fractional.
+    // A transform transition would briefly apply the old scale to the new
+    // backing size, moving the image away from the mapped touch position.
+    if (kbPanTimer && (pixelScale !== sharp || (sharp && sourceWidth !== drawWidth))) clearKbPan();
+    if (pixelScale !== sharp) {
+      pixelScale = sharp;
+      video.classList.toggle('pixelScale', sharp);
+    }
+    const w = sharp ? sourceWidth : baseWidth;
+    const h = sharp ? sourceHeight : baseHeight;
+    if (w !== drawWidth || h !== drawHeight) {
+      drawWidth = w;
+      drawHeight = h;
+      video.style.width = w + 'px';
+      video.style.height = h + 'px';
+    }
+    const x = sharp ? snap(panX, viewport.left, viewport.width, width) : panX;
+    const y = sharp ? snap(panY, viewport.top, viewport.height, height, keyboardInset) : panY;
     frame = { left: viewport.left + x, top: viewport.top + y, width, height };
-    video.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + scale + ')';
-    if (scale > 1) {
+    video.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + width / w + ')';
+    if (scale > 1 || alignPixels) {
       const mid = center(viewport);
       savedZoom = {
         pixelRatio: (frame.width / sourceWidth) * dpr,
@@ -79,6 +114,7 @@ export function createZoom(stage, video) {
     frame = null;
     scale = maxScale = 1;
     onChange?.();
+    onResize?.();
   }
 
   function measure() {
@@ -107,7 +143,7 @@ export function createZoom(stage, video) {
       const oldCenter = center(viewport);
       u = (oldCenter.x - frame.left) / frame.width;
       v = (oldCenter.y - frame.top) / frame.height;
-      pixelRatio = scale > 1 ? (frame.width / sourceWidth) * dpr : 0;
+      pixelRatio = scale > 1 || alignPixels ? (frame.width / sourceWidth) * dpr : 0;
     } else if (
       savedZoom &&
       savedZoom.sourceWidth === width &&
@@ -124,29 +160,32 @@ export function createZoom(stage, video) {
     stream = nextStream;
     displayPath = nextDisplayPath;
     const fit = Math.min(next.width / width, next.height / height);
+    // Keep an explicit shortcut through a temporary adaptive downscale.
+    // Restore sharp edges when the same pixel ratio becomes available again.
+    if (!pixelRatio || (!adaptiveResize && fit * dpr > pixelRatio + 1e-6)) alignPixels = false;
     // Allow generous pinch zoom on phones even in landscape or 1x streams.
     maxScale = Math.max(5, 2 / (fit * dpr));
     baseWidth = width * fit;
     baseHeight = height * fit;
-    video.style.width = baseWidth + 'px';
-    video.style.height = baseHeight + 'px';
     if (!adaptiveResize) clearKbPan();
-    const nextScale = adaptiveResize && scale > 1
+    const nextScale = adaptiveResize && (scale > 1 || alignPixels)
       ? Math.max(1, frame.width / baseWidth)
       : Math.max(1, Math.min(maxScale, pixelRatio / (fit * dpr)));
     if (adaptiveResize && autoKbShiftY) {
       autoKbShiftY *= (baseHeight * nextScale) / frame.height;
     }
     place(nextScale, u, v, center(next));
+    onResize?.();
   }
 
-  function zoomAt(requested, anchor, target = anchor) {
+  function zoomAt(requested, anchor, target = anchor, align = false) {
     if (!frame) return;
     clearKbPan();
     autoKbShiftY = 0;
     kbUserPanned = keyboardInset > 0;
     // Let pinches start from the current zoom if a resize lowered the limit.
     const pinchLimit = Math.max(maxScale, scale);
+    alignPixels = align;
     place(
       Math.max(1, Math.min(pinchLimit, requested)),
       (anchor.x - frame.left) / frame.width,
@@ -205,6 +244,26 @@ export function createZoom(stage, video) {
     get isZoomed() {
       return scale > 1;
     },
+    get fitPixelRatio() {
+      return frame ? baseWidth * dpr / sourceWidth : null;
+    },
+    get selectedPixelRatio() {
+      if (!frame) return null;
+      if (pixelScale) return Math.round(scale * view.fitPixelRatio);
+      return scale > 1 ? null : 0;
+    },
+    canSetPixelRatio(ratio) {
+      return !!frame && (ratio === 0 || ((ratio === 1 || ratio === 2) && ratio + 1e-6 >= view.fitPixelRatio));
+    },
+    setPixelRatio(ratio, anchor) {
+      if (!view.canSetPixelRatio(ratio)) return;
+      if (ratio === 0) {
+        zoomAt(1, center(viewport));
+      } else {
+        const point = anchor ?? center(viewport);
+        zoomAt(ratio / view.fitPixelRatio, point, point, true);
+      }
+    },
     get keyboardInset() {
       return keyboardInset;
     },
@@ -215,11 +274,14 @@ export function createZoom(stage, video) {
         clearKbPan();
         autoKbShiftY = 0;
         kbUserPanned = keyboardInset > 0;
-        place(scale, 0, 0, { x: frame.left + dx, y: frame.top + dy });
+        place(scale, 0, 0, { x: viewport.left + panX + dx, y: viewport.top + panY + dy });
       }
     },
     set onChange(fn) {
       onChange = fn;
+    },
+    set onResize(fn) {
+      onResize = fn;
     },
   };
   new ResizeObserver(measure).observe(stage);

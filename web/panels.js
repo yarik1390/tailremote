@@ -214,6 +214,18 @@ export function installPanels({
     }
   });
 
+  function syncTouchScale() {
+    const controls = $('touchScale');
+    if (!panel.open || !controls) return;
+    const selected = zoom.selectedPixelRatio;
+    for (const button of controls.querySelectorAll('button')) {
+      const ratio = Number(button.value);
+      button.disabled = !zoom.canSetPixelRatio(ratio);
+      button.setAttribute('aria-pressed', String(!button.disabled && selected === ratio));
+    }
+  }
+  if (touchViewer) zoom.onResize = syncTouchScale;
+
   $('displayButton').onclick = async () => {
     if (!openPanel(t('toolbar.display'), $('displayButton'))) return;
     const listBox = el('div', null, 'displaySection');
@@ -382,34 +394,42 @@ export function installPanels({
       }
       if (!modeHost?.querySelector('fieldset:disabled')) renderModeControls(getHost());
     };
-    if (!touchViewer || showModes) {
-      content.append(el('div', null, 'panelDivider'));
+    content.append(el('div', null, 'panelDivider'));
 
-      const controlsBox = el('div', null, 'controlsSection');
-      content.append(controlsBox);
-      if (!touchViewer) {
-        segmentedField(
-          controlsBox,
-          t('panel.scale'),
-          [
-            ['fit', t('panel.fit')],
-            ['actual', t('panel.actual')],
-          ],
-          zoom.viewMode,
-          (mode) => {
-            const prefs = getPrefs();
-            if (!prefs) return;
-            prefs.view = mode;
-            save();
-            zoom.setViewMode(mode);
-          },
-        );
-      }
-      if (showModes) {
-        modeHost = el('div', null, 'modeHost');
-        controlsBox.append(modeHost);
-        renderModeControls(hostSnapshot);
-      }
+    const controlsBox = el('div', null, 'controlsSection');
+    content.append(controlsBox);
+    if (touchViewer) {
+      const scale = el('div');
+      scale.id = 'touchScale';
+      controlsBox.append(scale);
+      segmentedField(scale, t('panel.scale'),
+        [['0', t('panel.fit')], ['1', t('panel.actual')], ['2', '2:1']], null, value => {
+          zoom.setPixelRatio(Number(value), input.getZoomAnchor());
+          closePanel();
+        });
+      syncTouchScale();
+    } else {
+      segmentedField(
+        controlsBox,
+        t('panel.scale'),
+        [
+          ['fit', t('panel.fit')],
+          ['actual', t('panel.actual')],
+        ],
+        zoom.viewMode,
+        (mode) => {
+          const prefs = getPrefs();
+          if (!prefs) return;
+          prefs.view = mode;
+          save();
+          zoom.setViewMode(mode);
+        },
+      );
+    }
+    if (showModes) {
+      modeHost = el('div', null, 'modeHost');
+      controlsBox.append(modeHost);
+      renderModeControls(hostSnapshot);
     }
     const generation = getSelectionGeneration();
     const listSignature = (h) =>
