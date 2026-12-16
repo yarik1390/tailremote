@@ -241,10 +241,12 @@ function startViewer() {
     if (active) navigator.keyboard?.lock?.(['Escape']).catch(() => {});
     else navigator.keyboard?.unlock?.();
   });
-  window.addEventListener('resize', () => {
+  const onViewportChange = () => {
     syncFullscreenButton();
     refreshBadges();
-  });
+  };
+  window.addEventListener('resize', onViewportChange);
+  screen?.orientation?.addEventListener?.('change', onViewportChange);
   syncFullscreenButton();
   $('full').onclick = async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
