@@ -61,7 +61,10 @@ internal static class Package {{
                     f"/win32manifest:{root / 'windows/installer/app.manifest'}",
                     f"/win32icon:{root / 'windows/Packaging/TailRemote.ico'}",
                     source, root / "windows/installer/AdaptiveSetup.cs"], check=True)
-    subprocess.run([exe, "--self-test"], check=True, timeout=60)
+    test = subprocess.run([exe, "--self-test"], capture_output=True, timeout=60)
+    if test.returncode:
+        detail = test.stderr.decode("utf-8", "replace").strip()
+        parser.error(f"Setup self-test failed ({test.returncode}): {detail}")
     with output.open("xb") as f:
         f.write(exe.read_bytes())
 line = hashlib.sha256(output.read_bytes()).hexdigest() + "  " + output.name + "\n"

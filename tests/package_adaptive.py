@@ -275,6 +275,59 @@ class Program { static void Main() {} }
         with self.assertRaisesRegex(PackagingError, "outside"):
             package_adaptive.stage_web(self.root, self.root / "web/out", package_adaptive.verify_esbuild())
 
+    def test_setup_refuses_invalid_release_contents_even_with_a_matching_checksum(self):
+        package = self.make_release()
+        original = self.read_zip(package)
+        script_gzip = next(name for name in original if name.startswith("Web/app.js.") and name.endswith(".gz"))
+        wrong_name = "Web/style.css." + "0" * 64 + ".gz"
+        for name, value, reason in (
+            ("trusted-peers.txt", b"# Test only\n100.64.0.1\n", "empty trusted viewer list"),
+            ("BUILD.txt", b"TailRemote Adaptive 2.1.0-adaptive.9\n", "versions do not match"),
+            ("Web/style.css", None, "incomplete"),
+            ("Web/app.js", b"", "Unexpected file"),
+            ("tailremote.com", b"", "Unexpected file"),
+            ("BUILD.txt", original["BUILD.txt"] + b" " * 8192, "metadata size"),
+            ("Source.zip", None, "incomplete"),
+            ("Web/extra.txt", b"unexpected asset", "Unexpected file"),
+            ("Web/APP.js", b"duplicate", "Unexpected file"),
+            ("Web/app.js", b"changed", "Compressed viewer file"),
+            (script_gzip, gzip.compress(b"z" * len(original["Web/app.js"])), "Compressed viewer file"),
+            (script_gzip, gzip.compress(original["Web/app.js"] + b"!"), "Compressed viewer file"),
+            (script_gzip, b"broken gzip", "Compressed viewer file"),
+            (wrong_name, gzip.compress(original["Web/style.css"]), "Compressed viewer file"),
+            ("Web/missing.js." + "1" * 64 + ".gz", gzip.compress(b"missing"), "Compressed viewer file"),
+            ("Web/", b"", "Unexpected file"),
+            ("Web\\extra.css", b"", "Unexpected file"),
+            ("local-settings.json", b"{}", "Unexpected file"),
+        ):
+            with self.subTest(entry=name), tempfile.TemporaryDirectory(dir=self.temp) as folder:
+                damaged = Path(folder) / package.name
+                installer = damaged.with_name(damaged.stem + "-Setup.exe")
+                entries = dict(original)
+                if value is None:
+                    del entries[name]
+                else:
+                    entries[name] = value
+                # Set the ZIP field directly so Windows does not normalize the
+                # deliberately malformed backslash before Setup inspects it.
+                with zipfile.ZipFile(damaged, "x") as archive:
+                    for entry, content in entries.items():
+                        info = zipfile.ZipInfo()
+                        info.filename = PREFIX + entry
+                        archive.writestr(info, content)
+                if "\\" in name:
+                    self.assertIn((PREFIX + name).encode("ascii"), damaged.read_bytes())
+                digest = hashlib.sha256(damaged.read_bytes()).hexdigest()
+                damaged.with_suffix(".sha256").write_text(f"{digest}  {package.name}\n", encoding="ascii")
+                # The builder runs only the isolated --self-test. Never contact an installed host.
+                setup = subprocess.run([sys.executable, REPO / "scripts/package-service.py", damaged],
+                                       capture_output=True, text=True, timeout=90)
+                self.assertNotEqual(setup.returncode, 0)
+                self.assertIn("Setup self-test failed", setup.stderr)
+                self.assertIn(reason, setup.stderr)
+                self.assertFalse(installer.exists())
+                self.assertFalse(installer.with_suffix(".sha256").exists())
+
     def test_current_repository_viewer_can_be_staged(self):
         preview = self.temp / "real-preview"
         files = package_adaptive.stage_web(REPO, preview, package_adaptive.verify_esbuild())
@@ -319,6 +372,10 @@ function Invoke-WebRequest($Uri, $OutFile, $TimeoutSec, [switch]$UseBasicParsing
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
         installer = self.output / f"TailRemote-Adaptive-{VERSION}-win64-Setup.exe"
         self.assertTrue(installer.is_file())
+        # Extra arguments must never fall through to the interactive upgrade.
+        bad_args = subprocess.run([installer, "--self-test", "--check"], capture_output=True, timeout=15)
+        self.assertEqual(bad_args.returncode, 2)
+        self.assertIn(b"Open Setup without arguments", bad_args.stderr)
         info = subprocess.run([
             "pwsh", "-NoProfile", "-Command",
             f"$v = (Get-Item -LiteralPath '{installer.name}').VersionInfo; "

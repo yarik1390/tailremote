@@ -73,40 +73,108 @@ internal static class AdaptiveSetup {
         return File.ReadAllBytes(file);
     }
 
-    static void Prepare(string stage, byte[] peers) {
-        Require(!Directory.Exists(stage), "The staging folder is in use.");
-        Directory.CreateDirectory(stage);
-        Regular(stage);
+    const string Prefix = "TailRemote-Adaptive/";
+    static readonly string[] RequiredFiles = {
+        "TailRemote.exe", "tailremote.com", "Update-Adaptive.ps1", "Source.zip", "trusted-peers.txt",
+        "BUILD.txt", "ADAPTIVE.md", "LICENSE", "THIRD_PARTY_LICENSES.md",
+        "Web/index.html", "Web/app.js", "Web/style.css"
+    };
+
+    // The host can serve a .gz file directly to a phone. Check that the name
+    // and expanded content both match the script or stylesheet it represents.
+    static void CheckCompressedViewer(ZipArchive zip, ZipArchiveEntry entry) {
+        const string message = "Compressed viewer file does not match the application.";
+        var match = Regex.Match(entry.FullName, @"^(.+)\.([0-9a-f]{64})\.gz\z");
+        var source = match.Success ? zip.GetEntry(match.Groups[1].Value) : null;
+        // Same cache limit as viewerAsset in TailHTTP.cpp. Never expand past it.
+        Require(source != null && source.Length > 0 && source.Length <= 1024 * 1024, message);
+        string expected = match.Groups[2].Value;
+        using (var raw = source.Open()) Require(Digest(raw) == expected, message);
+        try {
+            using (var input = entry.Open())
+            using (var gzip = new GZipStream(input, CompressionMode.Decompress)) {
+                var bytes = new byte[(int)source.Length];
+                int offset = 0;
+                while (offset < bytes.Length) {
+                    int count = gzip.Read(bytes, offset, bytes.Length - offset);
+                    Require(count > 0, message);
+                    offset += count;
+                }
+                Require(gzip.ReadByte() == -1, message);
+                using (var decoded = new MemoryStream(bytes)) Require(Digest(decoded) == expected, message);
+            }
+        } catch (InvalidDataException) {
+            throw new InvalidDataException(message);
+        }
+    }
+
+    // Check the entire directory before creating files or closing the tray.
+    // Keep the accepted asset names in sync with Update-Adaptive.ps1.
+    static HashSet<string> Inspect(ZipArchive zip) {
+        const string asset = @"^Web/[a-zA-Z0-9_-]+(?:\.(?:js|css)(?:\.[0-9a-f]{64}\.gz)?|\.(?:png|svg|webp|webmanifest))\z";
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var data = Self.GetManifestResourceStream("payload")) {
-            Require(Digest(data) == Package.Digest, "Package checksum failed.");
-            data.Position = 0;
-            using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) {
-                long total = 0;
-                foreach (var e in zip.Entries) {
-                    const string prefix = "TailRemote-Adaptive/";
-                    Require(e.FullName.StartsWith(prefix, StringComparison.Ordinal), "Invalid package root.");
-                    string name = e.FullName.Substring(prefix.Length);
-                    Require(Regex.IsMatch(name, @"^(Web/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z") &&
-                            !name.EndsWith(".") && files.Add(name) && files.Count <= 256 &&
-                            (total += e.Length) <= 128L * 1024 * 1024, "Invalid archive entry.");
-                    if (name == "trusted-peers.txt") continue;
-                    var dest = Path.Combine(stage, name);
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    e.ExtractToFile(dest);
+        var required = new HashSet<string>(RequiredFiles, StringComparer.Ordinal);
+        long total = 0;
+        foreach (var e in zip.Entries) {
+            Require(e.FullName.StartsWith(Prefix, StringComparison.Ordinal), "Invalid package root.");
+            string name = e.FullName.Substring(Prefix.Length);
+            Require((required.Remove(name) || Regex.IsMatch(name, asset)) &&
+                    files.Add(name) && files.Count <= 256 &&
+                    (e.Length > 0 || name == "trusted-peers.txt") && e.Length <= 128L * 1024 * 1024 - total,
+                    "Unexpected file or size in the update package.");
+            total += e.Length;
+            if (name != "trusted-peers.txt" && name != "BUILD.txt") continue;
+            Require(e.Length <= 8192, "Unexpected update metadata size.");
+            using (var reader = new StreamReader(e.Open(), new UTF8Encoding(false, true))) {
+                if (name == "BUILD.txt") {
+                    Require(reader.ReadLine() == "TailRemote Adaptive " + Package.Product,
+                            "The package and installer versions do not match.");
+                } else {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                        Require(String.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith("#", StringComparison.Ordinal),
+                                "The portable package must have an empty trusted viewer list.");
                 }
             }
         }
-        foreach (var name in new[]{"TailRemote.exe","tailremote.com","Web/index.html","Web/app.js",
-                                    "trusted-peers.txt","BUILD.txt","Source.zip"})
-            Require(files.Contains(name), "Incomplete package: " + name);
-        Require(VersionOf(Path.Combine(stage,"TailRemote.exe")) == Package.Product, "Wrong application version.");
-        File.WriteAllBytes(Path.Combine(stage,"trusted-peers.txt"), peers);
-        files.Add("install-manifest.txt");
-        File.WriteAllLines(Path.Combine(stage,"install-manifest.txt"), files.Select(n => n.Replace('/','\\')));
+        Require(required.Count == 0, "The update package is incomplete.");
+        foreach (var e in zip.Entries)
+            if (e.FullName.EndsWith(".gz", StringComparison.Ordinal)) CheckCompressedViewer(zip, e);
+        return files;
     }
 
-    static bool Ready(string expected) {
+    static void ReadPayload(Action<ZipArchive,HashSet<string>> extract) {
+        using (var data = Self.GetManifestResourceStream("payload")) {
+            Require(data != null && Digest(data) == Package.Digest, "Package checksum failed.");
+            data.Position = 0;
+            using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) {
+                var files = Inspect(zip);
+                if (extract != null) extract(zip, files);
+            }
+        }
+    }
+
+    static void Prepare(string stage, byte[] peers) {
+        ReadPayload((zip, files) => {
+            Require(!Directory.Exists(stage), "The staging folder is in use.");
+            Directory.CreateDirectory(stage);
+            Regular(stage);
+            foreach (var e in zip.Entries) {
+                string name = e.FullName.Substring(Prefix.Length);
+                if (name == "trusted-peers.txt") continue;
+                var dest = Path.Combine(stage, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                e.ExtractToFile(dest);
+            }
+            Require(VersionOf(Path.Combine(stage,"TailRemote.exe")) == Package.Product, "Wrong application version.");
+            File.WriteAllBytes(Path.Combine(stage,"trusted-peers.txt"), peers);
+            files.Add("install-manifest.txt");
+            File.WriteAllLines(Path.Combine(stage,"install-manifest.txt"), files.Select(n => n.Replace('/','\\')));
+        });
+    }
+
+    static bool Ready(string expected, out int viewers) {
+        viewers = -1;
         var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:17581/api/status");
         req.Proxy = null;
         req.AllowAutoRedirect = false;
@@ -117,13 +185,16 @@ internal static class AdaptiveSetup {
             if (!Equals(s["localSettings"],true) || !Equals(s["remoteUnlock"],true) ||
                 String.IsNullOrEmpty(s["url"] as string) || !Equals(s["screenRecording"],true) ||
                 !Equals(((Dictionary<string,object>)s["direct"])["enabled"],false)) return false;
+            object count;
+            if (s.TryGetValue("connections", out count) && count is int && (int)count >= 0)
+                viewers = (int)count;
             if (expected == null) return true;
             return Equals(s["adaptiveScale"],true) &&
                    Equals(((Dictionary<string,object>)s["update"])["current"],expected);
         }
     }
 
-    static void ValidateService() {
+    static int ValidateService() {
         using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\TailRemote"))
         using (var svc = new ServiceController("TailRemote")) {
             Require(key != null && String.Equals(key.GetValue("ImagePath") as string, "\"" + Exe + "\" --service",
@@ -131,7 +202,16 @@ internal static class AdaptiveSetup {
                     svc.Status == ServiceControllerStatus.Running && svc.DependentServices.Length == 0,
                     "Expected the running TailRemote Remote Unlock service in Program Files.");
         }
-        Require(Ready(null), "Check that TailRemote is online, sharing a display and Direct Network is off.");
+        int viewers;
+        Require(Ready(null, out viewers), "Check that TailRemote is online, sharing a display and Direct Network is off.");
+        return viewers;
+    }
+
+    static string ViewerNotice(int viewers) {
+        if (viewers < 0) return "Any connected viewers will disconnect briefly.";
+        if (viewers == 0) return "No viewers are connected right now.";
+        if (viewers == 1) return "One connected viewer will disconnect briefly.";
+        return viewers + " connected viewers will disconnect briefly.";
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -172,7 +252,8 @@ internal static class AdaptiveSetup {
         }
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed.TotalSeconds < 45) {
-            try { if (Ready(expected)) return; } catch (WebException) { }
+            int viewers;
+            try { if (Ready(expected, out viewers)) return; } catch (WebException) { }
             Thread.Sleep(500);
         }
         throw new System.TimeoutException("Host did not become ready.");
@@ -212,6 +293,10 @@ internal static class AdaptiveSetup {
 
     // Exercise the real staging and recovery paths without service access.
     static void Rehearse() {
+        Require(ViewerNotice(-1).StartsWith("Any ") && ViewerNotice(0).StartsWith("No ") &&
+                ViewerNotice(1).StartsWith("One ") && ViewerNotice(3).StartsWith("3 "),
+                "Viewer count message test failed.");
+        ReadPayload(null);
         var root = Path.Combine(Path.GetTempPath(), "TailRemote-test-" + Guid.NewGuid().ToString("N"));
         var live = Path.Combine(root, "current");
         var stage = Path.Combine(root, "stage");
@@ -240,10 +325,15 @@ internal static class AdaptiveSetup {
     static int Main(string[] args) {
         bool test = args.Length == 1 && args[0] == "--self-test";
         bool check = args.Length == 1 && args[0] == "--check";
+        if (args.Length != 0 && !test && !check) {
+            Console.Error.WriteLine("Open Setup without arguments, or use --check to verify the upgrade.");
+            return 2;
+        }
         try {
             if (test) { Rehearse(); return 0; }
+            ReadPayload(null);
             var peers = ViewerRules();
-            ValidateService();
+            int viewers = ValidateService();
             if (check) return 0;
             Application.EnableVisualStyles();
             bool admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
@@ -260,9 +350,9 @@ internal static class AdaptiveSetup {
             var backup = Path.Combine(Root, "TailRemote-Backup-" + Guid.NewGuid().ToString("N"));
             var stage = Path.Combine(Root, "TailRemote-Stage-" + Guid.NewGuid().ToString("N"));
             var message = "Upgrade " + Environment.MachineName + " from " + VersionOf(Exe) + " to " +
-                Package.Product + "?\n\nSetup will close the TailRemote panel and tray. " +
-                "Leave Tailscale running.\n\nThis unsigned build will replace the running host and briefly " +
-                "disconnect viewers. " + (VersionOf(Exe) == "2.1.0" ?
+                Package.Product + "?\n\n" + ViewerNotice(viewers) +
+                " Setup will close the panel and tray and restart the host. Leave Tailscale running.\n\n" +
+                "This build is unsigned. " + (VersionOf(Exe) == "2.1.0" ?
                 "It will use the private viewer list prepared for this PC." : "Your trusted viewer list will be preserved.") +
                 " The previous installation will be backed up.";
             if (MessageBox.Show(message, Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Information,
@@ -271,11 +361,12 @@ internal static class AdaptiveSetup {
                 Require(guard.WaitOne(0), "Another upgrade is already running.");
                 ValidateService();
                 Require(ViewerRules().SequenceEqual(peers), "Viewer settings changed. Restart the upgrade.");
-                CloseInterface();
                 Prepare(stage, peers);
+                CloseInterface();
                 Switch(Live, stage, backup, Stop, Start);
             }
-            MessageBox.Show("The updated host is online.\n\nPrevious installation:\n" + backup,
+            MessageBox.Show("The updated host is online. Reload open viewer tabs to use the new controls." +
+                            "\n\nThe previous installation is in\n" + backup,
                             Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         } catch (Exception e) {
