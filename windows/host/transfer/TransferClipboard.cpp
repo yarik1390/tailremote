@@ -1,4 +1,5 @@
 #include "Transfer.h"
+#include "ClipboardText.h"
 #include "TransferInternal.h"
 #include "media/DesktopSync.h"
 #include "I18n.h"
@@ -55,6 +56,17 @@ bool openClipboardRetry(HWND owner = nullptr) {
         Sleep(10);
     }
     return false;
+}
+
+ClipboardTextResult readClipboardUnicodeText() {
+    HGLOBAL handle = GetClipboardData(CF_UNICODETEXT);
+    if (!handle) return {};
+    const SIZE_T bytes = GlobalSize(handle);
+    if (bytes < sizeof(wchar_t)) return {};
+    const auto* data = static_cast<const wchar_t*>(GlobalLock(handle));
+    if (!data) return {};
+    struct Unlock { HGLOBAL handle; ~Unlock() { GlobalUnlock(handle); } } unlock{handle};
+    return decodeClipboardText(data, bytes, Transfer::kMaxClipboardTextBytes);
 }
 
 bool htmlContainsMedia(std::string_view html) {
@@ -241,15 +253,7 @@ std::string Transfer::clipboardText() const {
     if (!openClipboardRetry()) return {};
     struct Close { ~Close() { CloseClipboard(); } } closeGuard;
     if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return {};
-    HANDLE h = GetClipboardData(CF_UNICODETEXT);
-    if (!h) return {};
-    const auto* wptr = static_cast<const wchar_t*>(GlobalLock(h));
-    if (!wptr) return {};
-    std::wstring wide(wptr);
-    GlobalUnlock(h);
-    auto text = i18n::toUtf8(wide);
-    if (text.size() > kMaxClipboardTextBytes) return {};
-    return text;
+    return readClipboardUnicodeText().text;
 }
 
 bool Transfer::setClipboardText(const std::string& text, std::string* err) {
@@ -533,26 +537,20 @@ std::optional<std::string> Transfer::pollClipboard() {
         }
     }
 
-    std::string text;
-    bool hasText = false;
+    ClipboardTextResult plainText;
     if (!hasImage && !htmlHasMedia && IsClipboardFormatAvailable(CF_UNICODETEXT)) {
-        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-            if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(h))) {
-                std::wstring wide(wptr);
-                GlobalUnlock(h);
-                text = i18n::toUtf8(wide);
-                hasText = !text.empty();
-            }
-        }
+        plainText = readClipboardUnicodeText();
+        if (plainText.oversized) return std::nullopt;
     }
 
-    if (hasImage || htmlHasMedia || (CountClipboardFormats() > 0 && !hasText)) {
+    const auto& text = plainText.text;
+    if (hasImage || htmlHasMedia || (CountClipboardFormats() > 0 && text.empty())) {
         auto doc = MutJsonDoc::object();
         doc.root().set("type", "clipboard-rich");
         return doc.dump();
     }
 
-    if (hasText && text.size() <= kMaxClipboardTextBytes) {
+    if (!text.empty()) {
         auto doc = MutJsonDoc::object();
         if (text.size() <= kMaxInlineClipboardBytes) {
             doc.root().set("type", "clipboard-text").set("text", text);

@@ -389,6 +389,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         handleDropTarget(body.num("x"), body.num("y"), displayId, res);
     });
     srv.Get("/api/clipboard", [&](const Req&, Res& res){
+        if (test) return replyError(res, "Clipboard disabled in test mode", 403);
         auto doc = MutJsonDoc::object();
         doc.root().set("text", transfer.clipboardText());
         reply(res, doc);
@@ -399,6 +400,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         auto body = bodyDoc.root();
         if (!body.isObject())
             return replyError(res, "Expected clipboard payload", 400);
+        if (test) return replyError(res, "Clipboard disabled in test mode", 403);
         std::string cbErr;
         bool ok = false;
         if (body["html"].isString()) {

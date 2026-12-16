@@ -1,4 +1,5 @@
 #include "../host/transfer/TransferPath.h"
+#include "../host/transfer/ClipboardText.h"
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -17,6 +18,46 @@ void check(bool cond, const char* expr, int line) {
 }
 
 #define CHECK(expr) check((expr), #expr, __LINE__)
+
+void testClipboardTextBufferBounds() {
+    using tv::transfer_detail::decodeClipboardText;
+    constexpr size_t kLimit = 4;
+    const wchar_t padded[] = {L'o', L'k', L'\0', L'x', L'x', L'x'};
+    auto text = decodeClipboardText(padded, sizeof(padded), kLimit);
+    CHECK(text.text == "ok" && !text.oversized);
+
+    const size_t partialTerminator = 3 * sizeof(wchar_t) - 1;
+    auto truncated = decodeClipboardText(padded, partialTerminator, kLimit);
+    CHECK(truncated.text.empty() && !truncated.oversized);
+
+    const wchar_t unterminated[] = {L'a', L'b', L'c', L'd'};
+    auto malformed = decodeClipboardText(unterminated, sizeof(unterminated), kLimit);
+    CHECK(malformed.text.empty() && !malformed.oversized);
+
+    const wchar_t empty[] = L"";
+    auto blank = decodeClipboardText(empty, sizeof(empty), kLimit);
+    CHECK(blank.text.empty() && !blank.oversized);
+}
+
+void testClipboardTextUtf8Limit() {
+    using tv::transfer_detail::decodeClipboardText;
+    constexpr size_t kLimit = 4;
+    const wchar_t ascii[] = L"abcd";
+    auto exact = decodeClipboardText(ascii, sizeof(ascii), kLimit);
+    CHECK(exact.text == "abcd" && !exact.oversized);
+
+    const wchar_t longAscii[] = L"abcde";
+    auto oversized = decodeClipboardText(longAscii, sizeof(longAscii), kLimit);
+    CHECK(oversized.text.empty() && oversized.oversized);
+
+    const wchar_t supplementary[] = L"\U0001F642";
+    auto multibyte = decodeClipboardText(supplementary, sizeof(supplementary), kLimit);
+    CHECK(multibyte.text == "\xF0\x9F\x99\x82" && !multibyte.oversized);
+
+    const wchar_t expanded[] = L"x\u00e9\u00e9";
+    auto oversizedUtf8 = decodeClipboardText(expanded, sizeof(expanded), kLimit);
+    CHECK(oversizedUtf8.text.empty() && oversizedUtf8.oversized);
+}
 
 void testValidTransferIds() {
     using namespace tv::transfer_path;
@@ -258,6 +299,8 @@ void testTopDirReservationTable() {
 } // namespace
 
 int main() {
+    testClipboardTextBufferBounds();
+    testClipboardTextUtf8Limit();
     testValidTransferIds();
     testValidRelativePaths();
     testTraversalAndAbsoluteRejection();

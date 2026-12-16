@@ -426,7 +426,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             }
             if (hasSessions != powerActive) {
                 powerActive = hasSessions;
-                if (powerActive) {
+                if (!test && powerActive) {
                     transfer.syncSequence();
                 }
                 SetThreadExecutionState(powerActive
@@ -453,7 +453,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 rtc.ensureHevcSupported();
                 if (SUCCEEDED(hrCom)) CoUninitialize();
             }
-            if (hasSessions && ticks % 2 == 0) {
+            if (!test && hasSessions && ticks % 2 == 0) {
                 if (auto event = transfer.pollClipboard()) {
                     std::vector<std::shared_ptr<Session>> targets;
                     {

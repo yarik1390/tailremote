@@ -319,7 +319,7 @@ bool canonicalizeRealDirectory(const std::wstring& raw, std::wstring& outCanonic
 } // namespace
 
 Transfer::Transfer(const std::wstring& fixtureDirectory)
-    : fixtureDirectory_(fixtureDirectory), lastSeq_(GetClipboardSequenceNumber()) {
+    : fixtureDirectory_(fixtureDirectory), lastSeq_(fixtureDirectory.empty() ? GetClipboardSequenceNumber() : 0) {
     if (!fixtureDirectory_.empty()) {
         downloads_.emplace_back("known", DownloadEntry{fs::join(fixtureDirectory_, L"文件 café.png"), "文件 café.png"});
     } else cleanupStaleClipboardTempFiles();

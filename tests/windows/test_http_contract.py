@@ -73,6 +73,14 @@ def unused_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 
+class FixturePaths(unittest.TestCase):
+    def test_requires_an_isolated_transfer_directory(self):
+        # A missing Web directory also prevents an older binary from starting.
+        with tempfile.TemporaryDirectory(prefix='tailremote-test-args-') as tmp:
+            result = subprocess.run([str(EXE), str(Path(tmp) / 'missing'), ''],
+                                    input=b'stop\n', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+
 class HTTPContract(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='tailremote-http-')
@@ -388,6 +396,17 @@ class HTTPContract(unittest.TestCase):
         self.direct(enabled=False)
         with self.assertRaises(OSError): socket.create_connection(('127.0.0.1',q),timeout=1)
         self.assertEqual(self.request()[0],200)
+    def test_fixture_clipboard_is_disabled(self):
+        # Check with an inert payload before testing the read side. Never write
+        # clipboard data, even if an older test launcher was supplied.
+        path = '/api/clipboard'
+        self.assertEqual(self.post(path, b'{}')[0], 403)
+        self.assertEqual(self.request(path)[0], 403)
+        port, token = self.enable()
+        cookie = {'Cookie': 'tr_direct=' + token}
+        headers = dict(cookie, Origin=f'http://127.0.0.1:{port}')
+        self.assertEqual(self.post(path, b'{}', headers=headers, port=port)[0], 403)
+        self.assertEqual(self.request(path, headers=cookie, port=port)[0], 403)
     def test_api_body_limits(self):
         # /api/settings is forbidden in test mode after body parsing; no settings are written.
         for path,limit,accepted in [('/api/settings',512*1024,403),('/api/clipboard',4*1024*1024,400)]:

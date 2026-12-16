@@ -47,4 +47,5 @@ web directory, reports the bound ephemeral port, isolates Transfer, and permits
 in-memory `/api/direct` changes (normal test mode still forbids them). Transfer's
 optional fixture directory bypasses Known Folders and stale production clipboard
 file cleanup, and seeds the `known` token for a file named `文件 café.png` within
-that directory. Normal construction preserves the existing behavior.
+that directory. In test mode the host skips clipboard polling and rejects
+clipboard reads and writes on both listeners. Normal hosts retain clipboard sync.
