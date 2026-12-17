@@ -13,7 +13,7 @@ static std::string release(std::string v, std::string files) {
     return R"({"draft":false,"tag_name":"adaptive-)" + v + R"(","assets":[)" + files + "]}";
 }
 int main() {
-    const std::string v = "2.1.0.10";
+    const std::string v = "2.2.0.10";
     auto zip = asset(v), exe = asset(v, true);
     auto check = [](const std::string& list, bool service = false) {
         return selectRelease("[" + list + "]", "2.1.0-adaptive.5", service);
@@ -29,7 +29,10 @@ int main() {
         CHECK(check(release(bad, "")).ok && !check(release(bad, "")).updateAvailable);
     auto list = release(v,zip+","+exe) + "," + release("2.1.0.9",asset("2.1.0.9"));
     auto latest = check(list);
-    CHECK(latest.ok && latest.updateAvailable && latest.info.version == "2.1.0-adaptive.10");
+    CHECK(latest.ok && latest.updateAvailable && latest.info.version == "2.2.0-adaptive.10");
+    const auto fromNine = selectRelease("[" + list + "]", "2.1.0-adaptive.9", true);
+    CHECK(fromNine.ok && fromNine.updateAvailable && fromNine.info.isSetup && fromNine.info.version == latest.info.version);
+    CHECK(!selectRelease("[" + list + "]", latest.info.version, true).updateAvailable);
     CHECK(!latest.info.isSetup && latest.info.sha256 == std::string(64,'a'));
     CHECK(check(list,true).info.isSetup);
     CHECK(check(release(v,zip),true).ok);

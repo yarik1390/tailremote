@@ -1,8 +1,8 @@
 # TailRemote Adaptive
 
-Preview 2.1.0-adaptive.9 · 17 December 2026 · Windows x64
+Preview 2.2.0-adaptive.10 · 17 December 2026 · Windows x64
 
-This is a modified build of [TailRemote v2.1.0](https://github.com/LewisOrton/tailremote/tree/b553371740ef42e4b035d7133d76ef01510dd582), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
+This is a modified build of [TailRemote v2.2.0](https://github.com/LewisOrton/tailremote/tree/eaa6c5c97b4585b0eebc2dea0cb643da87209446), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
 ## First connection
 
@@ -16,7 +16,16 @@ The allowlist is an extra device restriction. An approved peer can control the d
 
 For a portable host, use **Quit** from the tray to stop access. With Remote Unlock installed, closing the panel or quitting the tray leaves the service running. Use Windows Services to stop **TailRemote Remote Unlock Service** before editing its viewer list. Restart the service when ready to share again. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
 
-## What changed in Preview 9
+## What changed in Preview 10
+
+- The Windows fork now incorporates upstream v2.2.0. It includes the inline monitor switcher for two to four displays on larger screens, Chromium browser selection, clipboard fallbacks, virtual display and Remote Unlock diagnostics, and revised network pacing.
+- The toolbar shows the current frame rate ceiling with a ≤ sign. In **Stream**, compare **Requested FPS** with **Limits** and the decoded rate in **Live**. If the browser limits the rate, move the viewer to a high-refresh screen and select **Recheck** while the tab is visible. A higher detected limit briefly reconnects the stream for codec negotiation. The saved maximum stays the same.
+- On a slow page load, the viewer can use at least eight refresh intervals if three quarters agree on a high rate. If the evidence is insufficient, it keeps a 60 fps ceiling until a successful recheck or a reload.
+- **Ultra Smooth** starts at up to 6 Mbps and can rise to 18 Mbps for scrolling and motion. To set a different maximum, edit **Bitrate limit**. This creates a Custom profile. Existing custom limits remain unchanged.
+- Windows embeds the eight optional language packs and serves them on demand from the sharing host. The viewer keeps its same-origin connection policy. Newly generated Direct Network credentials and viewer script nonces each use 128 random bits. Direct Network still uses plain HTTP and starts disabled.
+- Before switching a service, run the matching Setup executable with the --check option to verify the package and local installation. Reload the viewer after updating.
+
+## Changes in Preview 9
 
 - On a phone or tablet, open **Display → Scale** to choose **Fit**, **1:1** or **2:1**. Fit shows the whole desktop. At 1:1, one decoded video pixel spans one device pixel. At 2:1, it spans two in each direction. The shortcuts draw from the decoded frame at its original size to keep small text sharp. A shortcut smaller than Fit is disabled.
 - On the toolbar, the monitor icon or current display name opens **Display**. The frame limit (for example **30 fps**) or **Data Saver** opens **Stream**. Check **Live** for the measured resolution and frame rate.
@@ -30,7 +39,7 @@ For a portable host, use **Quit** from the tray to stop access. With Remote Unlo
 - For those streams, the host waits for a busy video queue to drain before capturing a fresh frame, for up to one second since the previous frame. At 60 fps and above, H.264 starts waiting at a smaller queue size than HEVC. H.264 requests a periodic keyframe every 60 seconds at the opening frame rate, up from eight seconds. HEVC keeps its 7,200-frame interval. Recovery requests can still trigger earlier keyframes. On a constrained connection a higher average frame rate can still come with longer pauses.
 - Windows checks the size of clipboard text before copying it into the stream. The existing 2 MiB limit applies after UTF-8 conversion. The Windows test host skips clipboard polling and refuses clipboard reads and writes.
 - The upgrade prompt shows the current viewer count when available. Setup checks the count and trusted-device list after confirmation and again after closing the tray, just before stopping the service. If a known count increases or becomes unavailable, or the list changes, Setup cancels the upgrade and discards the staged files. A viewer can still connect between the final check and the restart.
-- Run `TailRemote-Adaptive-2.1.0.9-win64-Setup.exe --check` to check the ZIP checksum, file list, version metadata, blank packaged viewer list, compressed viewer assets and running service without installing. A successful check exits with code 0. The installer performs the same checks before administrator approval. It also verifies the extracted executable’s version during staging, before closing the tray. Only use an installer from a source you trust.
+- Run `TailRemote-Adaptive-2.2.0.10-win64-Setup.exe --check` to check the ZIP checksum, file list, version metadata, blank packaged viewer list, compressed viewer assets and running service without installing. A successful check exits with code 0. The installer performs the same checks before administrator approval. It also verifies the extracted executable’s version during staging, before closing the tray. Only use an installer from a source you trust.
 - After upgrading, **reload each open viewer tab**. A tab can reconnect with its previous controls and resolution limit until reloaded.
 
 ## Changes in Preview 8
@@ -40,7 +49,7 @@ For a portable host, use **Quit** from the tray to stop access. With Remote Unlo
 - Reload the viewer after updating the host. A saved Mobile preset gets the new size automatically. Custom, Maxxing and Data Saver retain their settings. Check the actual video dimensions in **Stream**. A 1080p desktop still sends at most 1080p.
 - While zoomed in, a live resolution change on the same display and stream keeps the visible area steady when the aspect ratio stays the same. Rotating the device or changing displays still triggers a new fit.
 - The viewer checks H.264 Main decoder levels alongside High and Constrained Baseline. It also checks Baseline on devices that offer only that profile. Mobile with Automatic selected compares the sizes available from H.264 and efficient HEVC. It favors the higher resolution and keeps HEVC for ties. If a browser rejects an upgrade, the viewer can still try the other codec separately.
-- Switching to Mobile Auto or moving it to a larger display can briefly reconnect the viewer to check the decoder limits. On Mobile, **Try H.264 (Low Bitrate)** temporarily requests up to 720p at 30 fps and 3 Mbps. This retry follows that display through reconnects and display changes in the same page. Reloading returns to Mobile unless you edit the stream settings. Changing just the codec during a retry saves the displayed 720p limit as Custom.
+- Switching to Mobile Auto or moving it to a larger display can briefly reconnect the viewer to check the decoder limits. On Mobile, **Switch to H.264** temporarily requests up to 720p at 30 fps and 3 Mbps. This retry follows that display through reconnects and display changes in the same page. Reloading returns to Mobile unless you edit the stream settings. Changing just the codec during a retry saves the displayed 720p limit as Custom.
 - **Desktop Clarity** and **Mobile** now start at up to 3 Mbps. This reduces the opening burst on a slow link.
 - On NVIDIA hardware, Windows tunes H.264 and HEVC streams opened at 30 fps, at least 900 pixels on the shorter side and at least 3 Mbps. It requests a minimum quantizer of 17 for sharper text. H.264 requests a periodic keyframe every 1,800 frames (one minute at 30 fps). HEVC keeps its existing 7,200-frame interval. Recovery requests still force a keyframe on the next submitted frame. A congested sender can wait for older video packets to drain before sampling the desktop again, for up to one second since the previous frame.
 - These streams use the driver's constant bitrate mode with a target that follows congestion control. This avoids an NVIDIA Media Foundation behavior where the initial peak limit can stay in effect after a live change. A live 60 to 30 fps change reopens the encoder when the same size and bitrate conditions hold. A still frame can use the unused time between captures to refine text while the transport continues pacing packets.
@@ -72,7 +81,7 @@ For a portable host, use **Quit** from the tray to stop access. With Remote Unlo
 | Mobile | Default phone, pinch to read text | 1440p | 30 | 5 |
 | Office | Work over Wi-Fi or WAN | 1080p | 60 | 16 |
 | Balanced | General use | 1440p | 60 | 28 |
-| Ultra Smooth | Motion and scrolling | 1440p | 120 | 45 |
+| Ultra Smooth | Motion and scrolling | 1440p | 120 | 18 |
 | Ultra Quality | Detailed images | 2160p | 60 | 70 |
 | LAN Extreme | Fast local links | 2160p | 120 | 100 |
 | Low Latency | Interactive work | 1080p | 120 | 24 |
@@ -82,7 +91,7 @@ For a portable host, use **Quit** from the tray to stop access. With Remote Unlo
 
 Limits are requests. The display, browser, codec, GPU and congestion control determine delivery. Profiles do not resize the physical monitor. A change to the requested image bounds renegotiates video and can briefly interrupt the stream. Frame and bitrate changes normally apply live. Edits create a Custom profile saved in this browser per display. Existing Maxxing and Data Saver choices are retained. The toolbar indicates the configured frame limit, while the stats overlay shows measured FPS.
 
-Smart Quality, Desktop Clarity and Mobile start at up to 3 Mbps. Two consecutive healthy samples of active video can lift that limit to 35 Mbps for Smart Quality and Desktop Clarity or 5 Mbps for Mobile. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
+Smart Quality, Desktop Clarity and Mobile start at up to 3 Mbps. Ultra Smooth starts at up to 6 Mbps. Two consecutive healthy samples of active video can lift the starting limit to 35 Mbps for Smart Quality and Desktop Clarity, 18 Mbps for Ultra Smooth or 5 Mbps for Mobile. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
 
 With adaptation on, two consecutive samples of high loss, high jitter, extra delay accompanied by loss or jitter, or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or sustained congestion lower those limits to 2 Mbps and 30 FPS. Moderate loss on a longer, stable route can retain 60 FPS.
 
@@ -125,7 +134,7 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.1.0-adaptive.9 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.2.0-adaptive.10 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/*.test.mjs
@@ -145,4 +154,4 @@ python tests/package_adaptive.py
 python scripts/package-adaptive.py --stage-web dist/preview-web
 ```
 
-The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.1.0.9`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.1.0.9-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.1.0.9`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.2.0.10`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.2.0.10-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.2.0.10`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

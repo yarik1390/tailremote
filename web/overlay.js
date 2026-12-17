@@ -128,6 +128,24 @@ export function createWeakNetworkDetector({ warmupTicks = 5, requiredStreak = 4 
   };
 }
 
+export function resolveSlowConnectActions({
+  ice = 'new',
+  pkts = 0,
+  decoded = 0,
+  codecMime = '',
+  codecPref = 'auto',
+  dataSaver = false,
+  canH264 = true,
+} = {}) {
+  const iceReady = ice === 'connected' || ice === 'completed';
+  const decodeStalled = iceReady && pkts > 0 && decoded === 0;
+  const alreadyH264 = codecPref === 'H264' || /h264/i.test(codecMime || '');
+  return {
+    showDataSaver: !dataSaver,
+    showFallbackH264: Boolean(decodeStalled && canH264 && !alreadyH264),
+  };
+}
+
 export let hostUpdating = false;
 export let completedUpdateVersion = null;
 export let receiveHostUpdate;
@@ -154,6 +172,7 @@ export function initOverlay({
   getRtcStats,
   refreshRtcStats,
   recordRtcStats,
+  readInboundVideoDiag,
   clearConnectOverlay,
   reveal,
   load,
@@ -477,6 +496,7 @@ export function initOverlay({
     ];
     if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.profile}, cap=${prefs.bitrate ?? 'auto'}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
+    if (host?.virtualDisplayDriverDisabled) statusParts.push('vdd=disabled');
     if (rtcStats) statusParts.push(rtcStats);
     const status = redactToken(statusParts.join(', '));
     if (isZh) {
@@ -497,6 +517,7 @@ export function initOverlay({
     $('switchDirection').hidden = true;
     $('keepDirection').hidden = true;
     $('addVirtualButton').hidden = true;
+    $('dataSaverButton').hidden = true;
     $('fallbackH264Button').hidden = true;
     $('reconnect').hidden = !failed;
     const copyBtn = $('copyForAI');
@@ -521,6 +542,7 @@ export function initOverlay({
     clearInterval(slowConnectPoll);
     slowConnectTimer = null;
     slowConnectPoll = null;
+    $('dataSaverButton').hidden = true;
     $('fallbackH264Button').hidden = true;
   };
 
@@ -532,34 +554,37 @@ export function initOverlay({
         return;
       }
       const ice = session.pc.iceConnectionState || 'new';
-      let pkts = 0;
-      let decoded = 0;
-      try {
-        const report = await session.pc.getStats();
-        recordRtcStats?.(report, session.pc);
-        for (const s of report.values()) {
-          if (s.type === 'inbound-rtp' && s.kind === 'video') {
-            pkts = s.packetsReceived || 0;
-            decoded = s.framesDecoded || 0;
-            break;
-          }
-        }
-      } catch {}
+      const diag = await readInboundVideoDiag?.(session.pc);
+      const pkts = diag?.packetsReceived || 0;
+      const decoded = diag?.framesDecoded || 0;
+      const codecMime = diag?.codec || '';
       if (hostUpdating || getCurrent() !== session || $('connection').hidden || $('connection').classList.contains('failed')) return;
       const sub = $('connectionSub');
       if (ice !== 'connected' && ice !== 'completed') {
-        sub.textContent = t('conn.diagIce', { state: ice });
+        sub.textContent = t('conn.diagIce');
       } else if (pkts === 0) {
         sub.textContent = t('conn.diagNoVideo');
       } else {
-        sub.textContent = t('conn.diagDecode', { pkts, decoded });
+        sub.textContent = t('conn.diagDecode');
       }
       sub.hidden = false;
       const host = getHost();
       const prefs = getPrefs();
       const hostCodecs = Array.isArray(host?.codecs) ? host.codecs : [];
       const canH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
-      $('fallbackH264Button').hidden = !(prefs && canH264 && (prefs.codec !== 'H264' || !prefs.dataSaver));
+      const actions = prefs
+        ? resolveSlowConnectActions({
+            ice,
+            pkts,
+            decoded,
+            codecMime,
+            codecPref: prefs.codec,
+            dataSaver: prefs.dataSaver,
+            canH264,
+          })
+        : { showDataSaver: false, showFallbackH264: false };
+      $('dataSaverButton').hidden = !actions.showDataSaver;
+      $('fallbackH264Button').hidden = !actions.showFallbackH264;
     };
     slowConnectTimer = setTimeout(() => {
       slowConnectTimer = null;

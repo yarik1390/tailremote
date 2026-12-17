@@ -8,7 +8,9 @@ export function createZoom(stage, video) {
     sourceWidth = 0,
     sourceHeight = 0,
     keyboardInset = 0,
+    keyboardMargin = 0,
     autoKbShiftY = 0,
+    kbAnchorNormY = null,
     kbUserPanned = false,
     kbPanTimer = null;
 
@@ -37,13 +39,14 @@ export function createZoom(stage, video) {
   }
 
   function offsetY(start, viewLength, imageLength) {
+    const slack = keyboardInset > 0 ? keyboardInset + keyboardMargin : 0;
     if (imageLength <= viewLength) {
       const centered = (viewLength - imageLength) / 2;
-      return keyboardInset > 0
-        ? Math.max(centered - keyboardInset, Math.min(centered, start))
+      return slack > 0
+        ? Math.max(centered - slack, Math.min(centered, start))
         : centered;
     }
-    return Math.max(viewLength - imageLength - keyboardInset, Math.min(0, start));
+    return Math.max(viewLength - imageLength - slack, Math.min(0, start));
   }
 
   let onChange = null, onResize = null;
@@ -93,10 +96,11 @@ export function createZoom(stage, video) {
     video.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + width / w + ')';
     if (scale > 1 || alignPixels) {
       const mid = center(viewport);
+      const shift = keyboardInset > 0 && !kbUserPanned ? autoKbShiftY : 0;
       savedZoom = {
         pixelRatio: (frame.width / sourceWidth) * dpr,
         u: (mid.x - frame.left) / frame.width,
-        v: (mid.y - frame.top) / frame.height,
+        v: (mid.y - (frame.top - shift)) / frame.height,
         sourceWidth,
         sourceHeight,
       };
@@ -142,10 +146,14 @@ export function createZoom(stage, video) {
     let u = 0.5,
       v = 0.5,
       pixelRatio = 0;
+    const prevAutoShiftY = keyboardInset > 0 && !kbUserPanned ? autoKbShiftY : 0;
+    const prevFrameHeight = frame ? frame.height : 0;
+    const prevShiftNorm = prevFrameHeight > 0 ? prevAutoShiftY / prevFrameHeight : 0;
     if (frame) {
       const oldCenter = center(viewport);
       u = (oldCenter.x - frame.left) / frame.width;
-      v = (oldCenter.y - frame.top) / frame.height;
+      // A live resize keeps the revealed position, so only other changes remove the shift.
+      v = (oldCenter.y - (frame.top - (adaptiveResize ? 0 : prevAutoShiftY))) / frame.height;
       pixelRatio = scale > 1 || alignPixels ? (frame.width / sourceWidth) * dpr : 0;
     } else if (savedZoom && (adaptiveResize ||
       (savedZoom.sourceWidth === width && savedZoom.sourceHeight === height))) {
@@ -180,14 +188,39 @@ export function createZoom(stage, video) {
     maxScale = Math.max(5, 2 / (fit * dpr));
     baseWidth = width * fit;
     baseHeight = height * fit;
-    if (!adaptiveResize) clearKbPan();
+    if (!adaptiveResize) {
+      clearKbPan();
+      autoKbShiftY = 0;
+    }
     const nextScale = adaptiveResize && (scale > 1 || alignPixels)
       ? Math.max(1, oldWidth / baseWidth)
       : Math.max(1, Math.min(maxScale, pixelRatio / (fit * dpr)));
     if (adaptiveResize && autoKbShiftY && oldHeight) {
       autoKbShiftY *= (baseHeight * nextScale) / oldHeight;
     }
-    place(nextScale, u, v, center(next));
+    if (!adaptiveResize && keyboardInset > 0 && !kbUserPanned && (kbAnchorNormY !== null || prevShiftNorm !== 0)) {
+      const savedInset = keyboardInset;
+      const savedMargin = keyboardMargin;
+      keyboardInset = 0;
+      keyboardMargin = 0;
+      const clampedScale = Math.max(1, Math.min(maxScale, nextScale));
+      const newHeight = baseHeight * clampedScale;
+      const mid = center(next);
+      const clampedBaseY = offsetY(mid.y - next.top - v * newHeight, next.height, newHeight);
+      keyboardInset = savedInset;
+      keyboardMargin = savedMargin;
+      let desiredShift = prevShiftNorm * newHeight;
+      if (kbAnchorNormY !== null) {
+        const baseAnchorY = next.top + clampedBaseY + kbAnchorNormY * newHeight;
+        const safeBottom = next.top + next.height - keyboardInset - keyboardMargin;
+        desiredShift = baseAnchorY > safeBottom ? safeBottom - baseAnchorY : 0;
+      }
+      const nextY = offsetY(clampedBaseY + desiredShift, next.height, newHeight);
+      autoKbShiftY = nextY - clampedBaseY;
+      place(nextScale, u, 0, { x: mid.x, y: next.top + nextY });
+    } else {
+      place(nextScale, u, v, center(next));
+    }
     onResize?.();
   }
 
@@ -208,37 +241,47 @@ export function createZoom(stage, video) {
     );
   }
 
-  function setKeyboardInset(px, anchorClientY) {
+  function setKeyboardInset(px, anchorClientY, marginPx) {
     const next = Math.max(0, Number(px) || 0);
+    const defaultMargin = Number.isFinite(anchorClientY) ? 36 : 0;
+    const margin = Math.max(0, marginPx === undefined ? defaultMargin : Number(marginPx) || 0);
     const prev = keyboardInset;
-    if (next === prev && anchorClientY == null) return;
+    const prevMargin = keyboardMargin;
+    if (next === prev && (next === 0 || margin === prevMargin) && anchorClientY == null) return;
     keyboardInset = next;
+    keyboardMargin = next > 0 ? margin : 0;
     if (!frame || !viewport) return;
 
     const curY = frame.top - viewport.top;
     let targetTop = frame.top;
+    let baseY = curY - autoKbShiftY;
     if (next === 0) {
       if (prev > 0 && autoKbShiftY !== 0 && !kbUserPanned) {
         targetTop = frame.top - autoKbShiftY;
       }
       autoKbShiftY = 0;
+      kbAnchorNormY = null;
       kbUserPanned = false;
     } else {
       if (prev === 0) {
         autoKbShiftY = 0;
+        kbAnchorNormY = null;
         kbUserPanned = false;
+        baseY = curY;
       }
       if (!kbUserPanned && Number.isFinite(anchorClientY)) {
-        const safeBottom = viewport.top + viewport.height - next - 36;
-        if (anchorClientY > safeBottom) {
-          targetTop -= anchorClientY - safeBottom;
-        }
+        const baseTop = frame.top - autoKbShiftY;
+        const baseAnchorY = anchorClientY - autoKbShiftY;
+        kbAnchorNormY = frame.height > 0 ? (baseAnchorY - baseTop) / frame.height : null;
+        const safeBottom = viewport.top + viewport.height - next - margin;
+        const neededShift = baseAnchorY > safeBottom ? safeBottom - baseAnchorY : 0;
+        targetTop = baseTop + neededShift;
       }
     }
     const nextY = offsetY(targetTop - viewport.top, viewport.height, frame.height);
     if (Math.abs(nextY - curY) > 0.5) {
       if (next > 0 && !kbUserPanned) {
-        autoKbShiftY += nextY - curY;
+        autoKbShiftY = nextY - baseY;
       }
       startKbPan();
       place(scale, 0, 0, { x: frame.left, y: viewport.top + nextY });

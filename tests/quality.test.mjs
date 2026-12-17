@@ -2,6 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { captureBounds, initialBudget, needsMobileOffer, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
 
+test('Ultra Smooth limits traffic at 120 fps without changing custom or LAN budgets', () => {
+  const smooth = restoreQuality({profile:'smooth', bitrate:45}, false);
+  assert.equal(streamLimits(smooth, rates).fps, 120);
+  assert.equal(initialBudget(smooth), 6);
+  assert.equal(streamLimits(smooth, rates).maxBitrateMbps, 18);
+  const next = path('smooth');
+  assert.equal(next().probing, true);
+  assert.equal(next().probing, false);
+  assert.equal(streamLimits(smooth, rates, 1).maxBitrateMbps, 3);
+  assert.equal(restoreQuality({profile:'custom', fpsLimit:120, bitrate:45}, false).bitrate, 45);
+  assert.equal(preset('lan', {maxVideoMbps:100}).bitrate, 100);
+});
+
 test('new phones and desktops start with appropriate caps, existing choices migrate', () => {
   assert.equal(restoreQuality({}, true).profile, 'mobile');
   assert.equal(restoreQuality({}, false).profile, 'smart');

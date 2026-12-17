@@ -24,7 +24,7 @@ Downloads, signatures, benchmarks and installation instructions below refer to u
 
 **The fastest remote desktop. 0.5 MB native host (macOS · Windows · Omarchy), ultra-low-latency, butter smooth, over Tailscale & LAN.**
 
-[Benchmarked #1 against Parsec, Moonlight, RDP, RustDesk, TeamViewer, AnyDesk & more →](https://tailremote.com/blog/fastest-remote-desktop-benchmark)
+[Benchmarked #1 against 8 major remote desktop apps →](https://tailremote.com/blog/fastest-remote-desktop-benchmark) &nbsp;·&nbsp; [Mac Benchmark →](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)
 
 **[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)** &nbsp;·&nbsp; **[Support](https://buymeacoffee.com/lewisorton)**
 
@@ -67,7 +67,7 @@ Downloads, signatures, benchmarks and installation instructions below refer to u
   <img src="docs/assets/bench-apps-dark.svg" width="900" alt="TailRemote 9-App Benchmark (240 ms RTT)" />
 </picture>
 
-<sub>**[▶ 4K60 Video](https://www.youtube.com/watch?v=Bq3B-bukrRM)** · **[Full Report](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** · **[Benchmark Repo](https://github.com/LewisOrton/remote-desktop-benchmark)**</sub>
+<sub>**[▶ 4K60 Video](https://www.youtube.com/watch?v=Bq3B-bukrRM)** · **[Full Report](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** · **[Mac Benchmark](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** · **[Benchmark Repo](https://github.com/LewisOrton/remote-desktop-benchmark)**</sub>
 </div>
 
 <br />

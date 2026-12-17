@@ -7,17 +7,17 @@ $fixture = Join-Path $root 'fixture'
 $package = Join-Path $fixture 'TailRemote-Adaptive'
 $zip = Join-Path $root 'fixture.zip'
 $script = Join-Path $source 'Update-Adaptive.ps1'
-$name = 'TailRemote-Adaptive-2.1.0.10-win64.zip'
-$tag = 'adaptive-2.1.0.10'
+$name = 'TailRemote-Adaptive-2.2.0.10-win64.zip'
+$tag = 'adaptive-2.2.0.10'
 $assetUrl = "https://github.com/yarik1390/tailremote/releases/download/$tag/$name"
-$dest = Join-Path $root 'TailRemote-Adaptive-2.1.0.10'
+$dest = Join-Path $root 'TailRemote-Adaptive-2.2.0.10'
 $sample = "# fixture only" + [Environment]::NewLine + "192.0.2.1"
 function Invoke-RestMethod($Uri, $Headers, $TimeoutSec) {
     if ($Uri -ne 'https://api.github.com/repos/yarik1390/tailremote/releases?per_page=100') { throw 'Wrong repository' }
     @(
         @{draft=$true; tag_name='adaptive-9.0.0.1'}
         @{draft=$false; tag_name='v20.0.0'}
-        @{draft=$false; tag_name='adaptive-2.1.0.10'; assets=@(@{name=$name; digest=$digest; browser_download_url=$assetUrl})}
+        @{draft=$false; tag_name='adaptive-2.2.0.10'; assets=@(@{name=$name; digest=$digest; browser_download_url=$assetUrl})}
         @{draft=$false; tag_name='adaptive-2.1.0.2'}
     )
 }
@@ -37,15 +37,15 @@ try {
     [void][IO.Directory]::CreateDirectory($source)
     [void][IO.Directory]::CreateDirectory((Join-Path $package 'Web'))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/Update-Adaptive.ps1') -Destination $source
-    [IO.File]::WriteAllText((Join-Path $source 'BUILD.txt'), 'TailRemote Adaptive 2.1.0-adaptive.3')
+    [IO.File]::WriteAllText((Join-Path $source 'BUILD.txt'), 'TailRemote Adaptive 2.1.0-adaptive.9')
     [IO.File]::WriteAllText((Join-Path $source 'trusted-peers.txt'), $sample)
-    [IO.File]::WriteAllText((Join-Path $package 'BUILD.txt'), 'TailRemote Adaptive 2.1.0-adaptive.10')
+    [IO.File]::WriteAllText((Join-Path $package 'BUILD.txt'), 'TailRemote Adaptive 2.2.0-adaptive.10')
     foreach ($item in 'TailRemote.exe','tailremote.com','Web/index.html','Source.zip','Update-Adaptive.ps1','trusted-peers.txt') {
         [IO.File]::WriteAllText((Join-Path $package $item), '')
     }
     [IO.Compression.ZipFile]::CreateFromDirectory($fixture, $zip)
     $digest = 'sha256:' + ('0' * 64)
-    if ((& $script | Out-String) -notmatch 'Available:.*adaptive-2\.1\.0\.10' -or (Test-Path $dest)) { throw 'Check failed' }
+    if ((& $script | Out-String) -notmatch 'Available:.*adaptive-2\.2\.0\.10' -or (Test-Path $dest)) { throw 'Check failed' }
     Assert-Refused 'Digest mismatch'
     $digest = 'sha256:' + (Get-FileHash $zip).Hash.ToLowerInvariant()
     $assetUrl = 'https://example.invalid/fixture.zip'
@@ -80,7 +80,7 @@ try {
         if ([IO.File]::ReadAllText((Join-Path $dir 'trusted-peers.txt')) -cne $sample) { throw 'Viewer list changed' }
     }
     Assert-Refused 'Already exists'
-    [IO.File]::WriteAllText((Join-Path $source 'BUILD.txt'), 'TailRemote Adaptive 2.1.0-adaptive.11')
+    [IO.File]::WriteAllText((Join-Path $source 'BUILD.txt'), 'TailRemote Adaptive 2.2.0-adaptive.11')
     if ((& $script -Stage | Out-String) -notmatch 'No newer') { throw 'Downgrade attempted' }
     Write-Output 'PASS: offline release selection, digest, URL, staging, rollback and downgrade checks'
 } finally {

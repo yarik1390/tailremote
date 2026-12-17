@@ -70,6 +70,25 @@ export function viewerMatchTarget(platform, { hiDPI } = {}) {
   return { width, height, hiDPI: hiDPI ?? dpr >= 1.5 };
 }
 
+export function resolveOfferMaxSize(touchViewer, display = null, dataSaver = false) {
+  if (touchViewer) {
+    const longCap = dataSaver ? 1920 : 3840;
+    const shortCap = dataSaver ? 1080 : 2160;
+    const hostW = Number(display?.pixelWidth ?? display?.width) || 0;
+    const hostH = Number(display?.pixelHeight ?? display?.height) || 0;
+    const hostPortrait = hostW > 0 && hostH > 0 && hostH > hostW;
+    return hostPortrait
+      ? { maxWidth: shortCap, maxHeight: longCap }
+      : { maxWidth: longCap, maxHeight: shortCap };
+  }
+  const dpr = (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1;
+  const rawW = Math.floor(Math.round((typeof screen !== 'undefined' ? screen?.width || 0 : 0) * dpr) / 2) * 2;
+  const rawH = Math.floor(Math.round((typeof screen !== 'undefined' ? screen?.height || 0 : 0) * dpr) / 2) * 2;
+  return Number.isFinite(rawW) && Number.isFinite(rawH) && rawW >= 320 && rawH >= 320
+    ? { maxWidth: rawW, maxHeight: rawH }
+    : null;
+}
+
 export function displayModeControls(content, id, onChange, initialHost) {
   const box = document.getElementById('displayMode').content.firstElementChild.cloneNode(true);
   applyDomI18n(box);
@@ -78,6 +97,7 @@ export function displayModeControls(content, id, onChange, initialHost) {
   const note = box.querySelector('[data-scale-note]');
   const match = box.querySelector('[data-match]');
   const restore = box.querySelector('[data-restore]');
+  const modeActions = box.querySelector('.modeActions');
   const virtual = box.querySelector('[data-virtual]');
   const message = box.querySelector('[data-message]');
   const path = '/api/displays/' + encodeURIComponent(id) + '/mode';
@@ -137,6 +157,7 @@ export function displayModeControls(content, id, onChange, initialHost) {
       virtual.hidden = display.isVirtual || !fallbackVirtual;
     }
     restore.hidden = !display.canRestore;
+    if (modeActions) modeActions.hidden = match.hidden && restore.hidden;
   }
 
   function report(text) {
@@ -233,6 +254,7 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
   field.replaceChildren(label, select);
   const match = box.querySelector('[data-match]');
   const restore = box.querySelector('[data-restore]');
+  const modeActions = box.querySelector('.modeActions');
   const message = box.querySelector('[data-message]');
   const base = '/api/displays/' + encodeURIComponent(display.id);
   const sizeKey = (w,h) => w + ' × ' + h;
@@ -257,6 +279,7 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
       : t('mode.matchSize', { size: sizeKey(w, h) });
     match.disabled = matched;
     restore.hidden = !display.canRestore;
+    if (modeActions) modeActions.hidden = match.hidden && restore.hidden;
     select.value = sizeKey(display.pixelWidth,display.pixelHeight);
   }
   async function apply(body) {

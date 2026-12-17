@@ -21,7 +21,7 @@ const {
   readInboundVideoDiag,
   initSession,
 } = sessionMod;
-const { createWeakNetworkDetector, videoStats, initOverlay } = await import('../web/overlay.js');
+const { createWeakNetworkDetector, resolveSlowConnectActions, videoStats, initOverlay } = await import('../web/overlay.js');
 
 const { formatBitrate } = await import('../web/panels.js');
 
@@ -263,6 +263,41 @@ test('readInboundVideoDiag reads framesDecoded, framesReceived, packetsReceived,
     packetsReceived: 64,
     packetsLost: 2,
     codec: 'video/H265',
+  });
+});
+
+test('resolveSlowConnectActions offers Data Saver on slow connect and H.264 only on non-H.264 decode stall', () => {
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'checking', pkts: 0, decoded: 0, dataSaver: false }), {
+    showDataSaver: true,
+    showFallbackH264: false,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'connected', pkts: 0, decoded: 0, dataSaver: false }), {
+    showDataSaver: true,
+    showFallbackH264: false,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'checking', pkts: 0, decoded: 0, dataSaver: true }), {
+    showDataSaver: false,
+    showFallbackH264: false,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'connected', pkts: 40, decoded: 0, codecMime: 'video/H265', codecPref: 'auto', dataSaver: false, canH264: true }), {
+    showDataSaver: true,
+    showFallbackH264: true,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'connected', pkts: 40, decoded: 0, codecMime: 'video/H264', codecPref: 'auto', dataSaver: false, canH264: true }), {
+    showDataSaver: true,
+    showFallbackH264: false,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'connected', pkts: 40, decoded: 0, codecMime: 'video/H265', codecPref: 'H264', dataSaver: true, canH264: true }), {
+    showDataSaver: false,
+    showFallbackH264: false,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'connected', pkts: 40, decoded: 0, codecMime: 'video/H265', codecPref: 'auto', dataSaver: true, canH264: false }), {
+    showDataSaver: false,
+    showFallbackH264: false,
+  });
+  assert.deepEqual(resolveSlowConnectActions({ ice: 'connected', pkts: 40, decoded: 2, codecMime: 'video/H265', codecPref: 'auto', dataSaver: false, canH264: true }), {
+    showDataSaver: true,
+    showFallbackH264: false,
   });
 });
 

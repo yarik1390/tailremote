@@ -269,6 +269,19 @@ class HTTPContract(unittest.TestCase):
                 self.assertEqual(r[2], ('fixture:'+file).encode()); head=self.request('/'+file, 'HEAD'); self.assertEqual(head[0],200); self.assertEqual(head[2], b''); self.assertEqual(int(head[1]['content-length']),len(r[2]))
         for p in ['/../private.txt', '/%2e%2e/private.txt', '/sub/file.js', '/missing.js']:
             self.assertEqual(self.request(p)[0], 404)
+    def test_local_viewer_translations(self):
+        packs = self.web / 'i18n'
+        packs.mkdir(exist_ok=True)
+        for lang in ['de', 'es', 'fr', 'ja', 'ko', 'pt', 'zh-Hans', 'zh-Hant', 'private']:
+            (packs / (lang + '.json')).write_bytes(b'{}')
+            status, headers, body = self.request('/i18n/' + lang + '.json?v=fixture')
+            if lang == 'private':
+                self.assertEqual(status, 404)
+            else:
+                expected = Path(__file__).resolve().parents[2] / 'web' / 'i18n' / (lang + '.json')
+                self.assertEqual((status, headers['content-type']), (200, 'application/json'))
+                self.assertEqual(json.loads(body), json.loads(expected.read_bytes()))
+
     def test_viewer_policy(self):
         (self.web/'index.html').write_bytes(b'<html><script>window.ready=true;</script></html>')
         p, token = self.enable()
@@ -287,6 +300,7 @@ class HTTPContract(unittest.TestCase):
             self.assertNotIn(nonce,seen)
             seen.add(nonce)
             self.assertIn(f'<script nonce="{nonce}">'.encode(),body)
+            self.assertIn(b'window.__TAILREMOTE_I18N_BASE__="/i18n"', body)
             self.assertEqual(b'window.__trInitialStatus=' in body,authorized)
             self.assertFalse(token.encode() in body, 'Direct credential in viewer HTML')
             for key in (b'"sessions":', b'"lan":', b'"direct":', b'"lastServiceChildExitCode":', b'"virtualDisplayDriverInstalled":'):
@@ -375,8 +389,10 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.request('/api/files/download?token=known',headers=cookie,port=p)[2],b)
     def test_direct_wrong_empty_rotated_cookie(self):
         p,token=self.enable()
+        self.assertRegex(token, r'^[0-9a-f]{32}$')
         for t in ['wrong','']: self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+t},port=p)[0],401)
         next_token=self.direct(p,rotateToken=True)['token']; self.assertNotEqual(token,next_token)
+        self.assertRegex(next_token, r'^[0-9a-f]{32}$')
         self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+token},port=p)[0],401)
         self.assertEqual(self.request('/api/status',headers={'Cookie':'tr_direct='+next_token},port=p)[0],200)
     def test_direct_rate_limit_peer_ip(self):

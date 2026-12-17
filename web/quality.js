@@ -6,7 +6,7 @@ export const profiles = {
   mobile:  ['Mobile',         30,  5, 1440, true],
   office:  ['Office',         60, 16, 1080, true],
   balanced:['Balanced',       60, 28, 1440, true],
-  smooth:  ['Ultra Smooth',  120, 45, 1440, true],
+  smooth:  ['Ultra Smooth',  120, 18, 1440, true],
   ultra:   ['Ultra Quality',  60, 70, 2160, true],
   lan:     ['LAN Extreme',   120,100, 2160, false],
   latency: ['Low Latency',   120, 24, 1080, true],
@@ -50,9 +50,12 @@ export function restoreQuality(saved, phone, host) {
   return preset(phone ? 'mobile' : 'smart');
 }
 
-// Start Smart, Mobile and Desktop Clarity with a small budget until we have feedback.
+// Probe adaptive presets with a small budget until we have feedback.
 // A fast path can lift the ceiling within two samples. Never persist this cap.
 export function initialBudget(prefs) {
+  // At 120 fps a 3 Mbps opening budget can blur text for several seconds
+  // before the sender ramps up. Still start well below the full ceiling.
+  if (prefs.profile === 'smooth' && prefs.adaptive) return Math.min(6, prefs.bitrate);
   const probe = prefs.profile === 'smart' || prefs.profile === 'mobile' || prefs.profile === 'clarity';
   return prefs.adaptive && probe ? Math.min(3, prefs.bitrate) : prefs.bitrate;
 }

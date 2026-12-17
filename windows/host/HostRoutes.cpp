@@ -185,7 +185,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         const bool management = hostLocal && !viewer;
         auto outputs = available();
         // SetupAPI enumerates adapters. Only the local management panel uses it.
-        if (management) payload.set("virtualDisplayDriverInstalled", vdd::isDriverInstalled());
+        if (management) {
+            const auto vddState = vdd::queryDriverState();
+            payload.set("virtualDisplayDriverInstalled", vddState != vdd::DriverState::NotInstalled)
+                   .set("virtualDisplayDriverDisabled", vddState == vdd::DriverState::Disabled);
+        }
         std::lock_guard lock(mutex);
         payload.set("name", deviceName())
                .set("platform", "windows")
@@ -604,7 +608,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (isDirect) {
             std::string tok;
             { std::lock_guard lock(mutex); tok = directCfg.token; }
-            allowInline = res.headers.contains("Set-Cookie") || isDirectCookieValid(r, tok);
+            auto sc = res.headers.find("Set-Cookie");
+            bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
+            allowInline = bootstrapped || isDirectCookieValid(r, tok);
         }
         // Use fresh randomness for this response only, independent of any viewer token.
         const auto nonce = generateDirectToken();
@@ -622,6 +628,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         // Direct viewers run it too, without receiving private host status.
         if (const auto pos = html.find("<script>"); pos != std::string::npos) {
             std::string start = "<script nonce=\"" + nonce + "\">";
+            // Embedded translations keep the viewer independent of a public CDN.
+            start += "window.__TAILREMOTE_I18N_BASE__=\"/i18n\";\n";
             if (allowInline && r.method == "GET") {
                 start += "window.__trInitialStatus=" + escapeInlineJson(buildStatusDoc(r, true).dump()) + ";\n";
             }
@@ -632,6 +640,18 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Get("/", serveIndexHtml);
     srv.Get("/index.html", serveIndexHtml);
     srv.Get("/display/{id}", serveIndexHtml);
+    for (const std::string lang : {"de", "es", "fr", "ja", "ko", "pt", "zh-Hans", "zh-Hant"}) {
+        srv.Get("/i18n/" + lang + ".json", [lang](const Req&, Res& res) {
+            const auto mod = GetModuleHandleW(nullptr);
+            auto name = L"locale_" + std::wstring(lang.begin(), lang.end());
+            std::replace(name.begin(), name.end(), L'-', L'_');
+            const auto resource = FindResourceW(mod, name.c_str(), RT_RCDATA);
+            const auto handle = resource ? LoadResource(mod, resource) : nullptr;
+            const auto data = handle ? static_cast<const char*>(LockResource(handle)) : nullptr;
+            if (!data) { res.status = 404; return; }
+            res.set_content(std::string(data, SizeofResource(mod, resource)), "application/json");
+        });
+    }
     srv.mount(web);
 }
 } // namespace tv::host_detail

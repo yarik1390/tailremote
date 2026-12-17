@@ -1,6 +1,7 @@
 import { preset, rates, restoreQuality, streamLimits, initialBudget, needsMobileOffer, nextQualityRevision } from './quality.js';
 import { api, isNetworkError } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
+import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
@@ -29,6 +30,7 @@ import {
   lastConnState,
   lastIceState,
   lastRtcStats,
+  readInboundVideoDiag,
   recordRtcStats,
   resetHevcAutoFallback,
   resetStartupRecovery,
@@ -50,9 +52,18 @@ function measureViewerHz() {
       done = true;
       resolve(hz);
     };
-    const fallback = setTimeout(() => finish(null), 400);
     const deltas = [];
     const frames = window.__trFrames || [];
+    // A long startup task can interrupt an otherwise consistent sample.
+    // Accept a partial high-rate sample only with eight intervals and at
+    // least 75% agreement. Never infer a fast display from a short burst.
+    const fallback = setTimeout(() => {
+      if (frames.length < 9 || document.hidden) return finish(null);
+      for (let i = 1; i < frames.length; ++i) deltas.push(frames[i] - frames[i - 1]);
+      const fast = deltas.filter(d => d > 0 && d <= 1000 / 110).length;
+      const medium = deltas.filter(d => d > 0 && d <= 1000 / 82).length;
+      finish(fast >= deltas.length * .75 ? 120 : medium >= deltas.length * .75 ? 90 : null);
+    }, 400);
     delete window.__trFrames;
     const step = (now) => {
       if (done) return;
@@ -96,7 +107,7 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer;
+  let host, display, prefs, input, panels, transfer, displaySwitcher;
   let hideTimer;
   let viewerHz; // undefined while sampling, null if the browser did not deliver frames in time
   let selectionGeneration = 0;
@@ -109,6 +120,7 @@ function startViewer() {
   const setDisplay = (next) => {
     display = next;
     syncCursorBaked();
+    displaySwitcher?.refresh();
   };
   const getPrefs = () => prefs;
   const getCurrent = () => current;
@@ -122,18 +134,43 @@ function startViewer() {
     const cap = Math.min(hostHz, viewerHz ?? 60);
     const mode = streamLimits(p, rates.filter(f => f <= cap), level);
     if (mode.fps >= p.fpsLimit) return mode;
+    mode.canRecheck = mode.fps === cap && hostHz > cap && !level;
     if (mode.fps < cap) mode.reason = 'Adapt quality lowered the frame limit.';
     else if (!(hostRate > 0)) mode.reason = 'Host refresh unknown. Using 60 fps.';
     else if (hostHz === viewerHz) mode.reason = 'Limited by host display and viewer refresh.';
     else if (hostHz === cap) mode.reason = 'Limited by the host display.';
-    else if (viewerHz === null) mode.reason = 'Refresh check timed out. Reload with this tab visible.';
-    else if (viewerHz === undefined) mode.reason = 'Viewer refresh was still being checked. Try applying the limit again.';
+    else if (viewerHz === null) mode.reason = 'Refresh check timed out. Keep this tab visible and try again.';
+    else if (viewerHz === undefined) mode.reason = 'Viewer refresh check in progress.';
     else mode.reason = 'Limited by viewer refresh. Check the viewing display’s refresh rate.';
     return mode;
   }
 
   // Overlap refresh measurement with setup. Only fast displays need the result.
   const viewerHzReady = measureViewerHz().then((hz) => { viewerHz = hz; });
+
+  async function recheckRefresh() {
+    const target = prefs, session = current, generation = selectionGeneration;
+    if (!target || hostUpdating || session?.switching || session?.qualityPending) return;
+    const requested = target.fpsLimit;
+    await viewerHzReady;
+    const measured = await measureViewerHz();
+    // A delayed sample must never raise the rate on another display or
+    // override a pending edit or an adaptive reduction.
+    if (prefs !== target || current !== session || !isSelectionCurrent(generation) ||
+        hostUpdating || session?.switching || session?.qualityPending ||
+        requested !== prefs.fpsLimit || !measured || document.hidden ||
+        !(panels.activeMode() ?? streamMode()).canRecheck) return;
+    const next = Math.min(requested, refreshTier(display.refreshRate), measured);
+    if (next <= prefs.fps) return;
+    viewerHz = measured;
+    // A higher rate can need a different decoder level. Renegotiate once,
+    // without persisting a browser measurement as a profile preference.
+    prefs = { ...prefs, fps: next };
+    refreshBadges();
+    panels.streamStats?.reset(null);
+    connect();
+    return true;
+  }
 
   const prefKey = (target = display) => 'tailremote.display.' + target.id;
   function readPrefs(target) {
@@ -181,6 +218,19 @@ function startViewer() {
     $('qualityButton').title = t('toolbar.streamTitle');
   }
 
+  function restoreStageFocus(expectedEl) {
+    if (panel.open || !$('connection').hidden) return;
+    const active = document.activeElement;
+    if (
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      (expectedEl && (active === expectedEl || expectedEl.contains?.(active)))
+    ) {
+      stage.focus({ preventScroll: true });
+    }
+  }
+
   function refreshSound() {
     if (!prefs) return;
     const active = prefs.audio && !video.muted;
@@ -197,7 +247,10 @@ function startViewer() {
     save();
     video.muted = !enable;
     refreshSound();
-    if (!enable) return;
+    if (!enable) {
+      restoreStageFocus($('sound'));
+      return;
+    }
     const sound = $('sound');
     sound.title = t('toolbar.sound');
     const playing = video.play().then(() => null, (error) => error);
@@ -224,6 +277,7 @@ function startViewer() {
       sound.title = error.message;
     } finally {
       if (current === session) sound.disabled = false;
+      restoreStageFocus(sound);
     }
   };
 
@@ -284,6 +338,7 @@ function startViewer() {
     toolbarPinned = !toolbarPinned;
     localStorage.setItem('tailremote.pinBar', toolbarPinned ? '1' : '0');
     refreshPin();
+    restoreStageFocus($('pinBarButton'));
   };
   function reveal(delay = 2400) {
     toolbar.classList.remove('collapsed');
@@ -314,6 +369,7 @@ function startViewer() {
     stopSession();
     display = null;
     syncCursorBaked();
+    displaySwitcher?.refresh();
     prefs = null;
     setSuppressAutoReconnect(true);
     try {
@@ -419,6 +475,7 @@ function startViewer() {
     if (!touchViewer) zoom.setViewMode(prefs.view);
     setLabel('displayButton', display.name);
     $('displayButton').title = t('toolbar.displayTitle');
+    displaySwitcher?.refresh();
     refreshBadges();
     refreshTouchMode();
     refreshSound();
@@ -498,6 +555,7 @@ function startViewer() {
             stopSession();
             display = null;
             syncCursorBaked();
+            displaySwitcher?.refresh();
             prefs = null;
             setSuppressAutoReconnect(true);
             showConnection(t('conn.noDisplay'), true);
@@ -522,6 +580,7 @@ function startViewer() {
     getRtcStats: () => lastRtcStats,
     refreshRtcStats: () => snapshotRtcStats(),
     recordRtcStats,
+    readInboundVideoDiag,
     clearConnectOverlay: () => clearConnectOverlay(),
     reveal,
     load,
@@ -548,10 +607,22 @@ function startViewer() {
     getTransfer: () => transfer,
   });
 
-  $('revealBar').onclick = () => reveal();
+  $('revealBar').onclick = (e) => {
+    reveal();
+    if (e?.detail > 0) restoreStageFocus($('revealBar'));
+  };
   $('switchDirection').onclick = () => connect(true);
   $('keepDirection').onclick = () => showConnection(t('conn.kept'), true);
   $('reconnect').onclick = load;
+  $('dataSaverButton').onclick = () => {
+    if (hostUpdating || !display || !prefs) return;
+    resetStartupRecovery();
+    Object.assign(prefs, preset('saver', host));
+    prefs.fps = streamMode(prefs).fps;
+    save({ streamEdit: true });
+    refreshBadges();
+    connect();
+  };
   $('fallbackH264Button').onclick = () => {
     if (hostUpdating || !display || !prefs) return;
     resetStartupRecovery();
@@ -603,6 +674,7 @@ function startViewer() {
     getCurrent,
     getDisplay,
     getHostName: () => host?.name || 'host',
+    restoreStageFocus,
   });
   input = installInput({
     zoom,
@@ -620,19 +692,22 @@ function startViewer() {
   panels = installPanels({
     panel,
     toolbar,
-    stage,
     zoom,
     touchViewer,
     phoneViewer,
     input,
     getHost,
-    setHost: (next) => { host = next; },
+    setHost: (next) => {
+      host = next;
+      displaySwitcher?.refresh();
+    },
     getDisplay,
     setDisplay,
     getPrefs,
     getCurrent,
     save,
     streamMode,
+    recheckRefresh,
     codecName,
     selectDisplay,
     beginSelection,
@@ -647,6 +722,21 @@ function startViewer() {
     onHostUpdate: receiveHostUpdate,
     onCodecChange: resetHevcAutoFallback,
     showToast: (msg, ms) => transfer.showToast(msg, ms),
+    restoreStageFocus,
+  });
+  displaySwitcher = installDisplaySwitcher({
+    toolbar,
+    container: $('displaySwitcher'),
+    items: $('displaySwitcherItems'),
+    moreButton: $('displayMoreButton'),
+    getHost,
+    getDisplay,
+    phoneViewer,
+    onSelectDisplay: (nextDisplay) => selectDisplay(nextDisplay, true),
+    onOpenPanel: (trigger) => panels.openDisplayPanel(trigger),
+    onClosePanel: () => panels.closePanel(),
+    restoreStageFocus,
+    getMoreLabel: () => t('toolbar.displayTitle'),
   });
   const { refreshTouchMode } = installMobileUI({
     touchViewer,
@@ -656,6 +746,7 @@ function startViewer() {
     getPrefs,
     save,
     closePanel: panels.closePanel,
+    restoreStageFocus,
   });
 
   window.addEventListener('popstate', load);
@@ -671,6 +762,7 @@ function startViewer() {
       setLabel('displayButton', display.name);
       $('displayButton').title = t('toolbar.displayTitle');
     }
+    displaySwitcher?.refresh();
     refreshBadges();
     if (prefs) refreshSound();
     refreshPin();

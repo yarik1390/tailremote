@@ -260,7 +260,33 @@ def fast_host_with_suspended_frames(browser):
         test.expect_offer('primary', 60)
         test.expect_limits(60, 'timed out')
         assert test.status_requests == ['GET']
+        test.page.evaluate('refreshRetry.click()')
+        test.wait('startupClock.fallbackPending')
+        test.frames(15, 60)
+        test.wait('!refreshRetry.disabled')
+        assert len(test.offers) == 1
+        test.page.evaluate('refreshRetry.click()')
+        test.wait('startupClock.fallbackPending')
+        test.frames(15, 144)
+        test.wait('qualityButton.textContent.includes("≤120 fps") && refreshRetry.hidden')
+        test.wait("!document.querySelector('#reconnect').hidden")
+        assert [o['fps'] for o in test.offers] == [60, 120], test.offers
+        assert test.page.evaluate('qualityRate.value') == '120'
     print('PASS: suspended refresh sampling falls back to 60 Hz on a 120 Hz host')
+
+
+def partial_refresh(browser):
+    for samples, expected in [([(9, 144)], 120), ([(10, 90)], 90), ([(8, 165)], 60),
+                              ([(5, 120), (6, 60)], 60)]:
+        with viewer(browser, 165, 'windows') as test:
+            test.open()
+            test.release_module()
+            test.wait('startupClock.fallbackPending')
+            for count, rate in samples:
+                test.frames(count, rate)
+            test.page.evaluate('startupClock.expire()')
+            test.expect_offer('primary', expected)
+    print('PASS: reliable partial samples, short bursts and irregular refresh')
 
 
 def back_during_refresh_sampling(browser):
@@ -294,6 +320,7 @@ if __name__ == '__main__':
             matching_or_unknown_refresh(browser)
             changed_while_sampling(browser)
             fast_host_with_suspended_frames(browser)
+            partial_refresh(browser)
             back_during_refresh_sampling(browser)
         finally:
             browser.close()

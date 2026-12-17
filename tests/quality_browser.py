@@ -211,6 +211,9 @@ def check_desktop_zoom(page):
     }""")
     page.set_viewport_size(dict(width=520, height=290))
     page.wait_for_function('stage.clientWidth <= 520')
+    # Let ResizeObserver record the new CSS viewport before changing DPR.
+    # Reading clientWidth alone can still precede the layout callback.
+    page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     page.evaluate('stage.scrollTo(132, 80)')
     center = """v => {
         const r = v.getBoundingClientRect();
