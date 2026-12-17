@@ -58,7 +58,14 @@ window.fetch = async (input, init={}) => {
     ctx.fillStyle='white';ctx.fillRect((performance.now()/4)%600,100,24,24);
   },33);
   await peer.setRemoteDescription({type:'offer',sdp:body.sdp});
-  peer.addTrack(canvas.captureStream(30).getVideoTracks()[0]);
+  // Only deliberate canvas changes should resize the mock desktop. Chrome can
+  // otherwise send 960x540 between the first 1280x720 frame and a scale tap.
+  const track = canvas.captureStream(30).getVideoTracks()[0];
+  track.contentHint = 'detail';
+  const sender = peer.addTrack(track);
+  const params = sender.getParameters();
+  params.degradationPreference = 'maintain-resolution';
+  await sender.setParameters(params);
   await peer.setLocalDescription(await peer.createAnswer());
   if (peer.iceGatheringState !== 'complete') await new Promise(resolve=>{
     peer.onicegatheringstatechange=()=>{if(peer.iceGatheringState==='complete')resolve()};

@@ -127,10 +127,13 @@ export function createZoom(stage, video) {
     const nextDpr = window.devicePixelRatio;
     // The viewer updates this path when it switches displays, even on the same stream.
     const nextDisplayPath = window.location?.pathname;
-    const sameView = frame && nextStream === stream && nextDisplayPath === displayPath &&
+    // A touch resume can detach the video while the same stream changes
+    // resolution. Keep a panned shortcut anchored through that blank frame.
+    const resumeShortcut = !frame && alignPixels && savedZoom && nextStream;
+    const sameView = (frame || resumeShortcut) && nextStream === stream && nextDisplayPath === displayPath &&
       nextDpr === dpr && next.left === viewport.left && next.top === viewport.top &&
       next.width === viewport.width && next.height === viewport.height;
-    if (sameView && width === sourceWidth && height === sourceHeight) return;
+    if (frame && sameView && width === sourceWidth && height === sourceHeight) return;
 
     // Allow two pixels of rounding error when comparing proportions at the smaller size.
     const adaptiveResize = sameView && (width - height) * (sourceWidth - sourceHeight) >= 0 &&
@@ -144,11 +147,8 @@ export function createZoom(stage, video) {
       u = (oldCenter.x - frame.left) / frame.width;
       v = (oldCenter.y - frame.top) / frame.height;
       pixelRatio = scale > 1 || alignPixels ? (frame.width / sourceWidth) * dpr : 0;
-    } else if (
-      savedZoom &&
-      savedZoom.sourceWidth === width &&
-      savedZoom.sourceHeight === height
-    ) {
+    } else if (savedZoom && (adaptiveResize ||
+      (savedZoom.sourceWidth === width && savedZoom.sourceHeight === height))) {
       ({ u, v, pixelRatio } = savedZoom);
     } else {
       savedZoom = null;
@@ -161,6 +161,8 @@ export function createZoom(stage, video) {
       alignPixels = true;
     }
     deferredShortcut = null;
+    const oldWidth = frame?.width ?? pixelRatio * sourceWidth / dpr;
+    const oldHeight = frame?.height ?? pixelRatio * sourceHeight / dpr;
     viewport = next;
     dpr = nextDpr;
     sourceWidth = width;
@@ -180,10 +182,10 @@ export function createZoom(stage, video) {
     baseHeight = height * fit;
     if (!adaptiveResize) clearKbPan();
     const nextScale = adaptiveResize && (scale > 1 || alignPixels)
-      ? Math.max(1, frame.width / baseWidth)
+      ? Math.max(1, oldWidth / baseWidth)
       : Math.max(1, Math.min(maxScale, pixelRatio / (fit * dpr)));
-    if (adaptiveResize && autoKbShiftY) {
-      autoKbShiftY *= (baseHeight * nextScale) / frame.height;
+    if (adaptiveResize && autoKbShiftY && oldHeight) {
+      autoKbShiftY *= (baseHeight * nextScale) / oldHeight;
     }
     place(nextScale, u, v, center(next));
     onResize?.();

@@ -258,6 +258,39 @@ test('changing video drawing size stops keyboard animation without losing the re
   assert.deepEqual(h.view.frame, original);
 });
 
+test('a resumed touch stream can change resolution while the video element is detached', () => {
+  for (const ratio of [1, 2]) {
+    const h = createHarness({ stageRect: { left: 0, top: 0, width: 390, height: 844 },
+      videoWidth: 1280, videoHeight: 720, dpr: 2 });
+    h.view.setPixelRatio(ratio);
+    h.view.panBy(36, 0);
+    const before = h.view.frame;
+    const stream = h.video.srcObject;
+    h.video.srcObject = null;
+    h.setVideoSize(0, 0, 'emptied');
+    h.video.srcObject = stream;
+    h.setVideoSize(960, 540);
+    assert.equal(h.view.selectedPixelRatio, null);
+    for (const key of ['left', 'top', 'width', 'height']) assertNear(h.view.frame[key], before[key]);
+    h.setVideoSize(1280, 720);
+    assert.equal(h.view.selectedPixelRatio, ratio);
+    assert.deepEqual(h.view.frame, before);
+  }
+});
+
+test('a changed display or replacement stream cannot inherit a different-size shortcut', () => {
+  for (const change of ['display', 'stream', 'shape']) {
+    const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 2 });
+    h.view.setPixelRatio(2);
+    h.setVideoSize(0, 0, 'emptied');
+    if (change === 'display') window.location.pathname = '/display/second';
+    if (change === 'stream') h.video.srcObject = {};
+    h.setVideoSize(1920, change === 'shape' ? 1200 : 1080);
+    assert.equal(h.view.selectedPixelRatio, 0);
+    assert.equal(h.view.scale, 1);
+  }
+});
+
 test('a pinch cancels a pending pixel shortcut even when the previous resolution returns', () => {
   const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 2 });
   h.view.setPixelRatio(1);

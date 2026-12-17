@@ -169,6 +169,7 @@ def mobile_rapid_resume(browser):
             click(page, '#displayButton')
             page.locator(f'#touchScale button[value="{ratio}"]').tap()
             page.wait_for_function('!panel.open && document.querySelector("#screen").classList.contains("pixelScale")')
+            assert page.locator('#screen').evaluate('v => v.videoWidth === 1280 && v.videoHeight === 720')
             check_rapid_resume(page, ratio)
         assert not errors, errors
         print('PASS: rapid touch resume restores playback and panned pixel scales without an extra offer')
