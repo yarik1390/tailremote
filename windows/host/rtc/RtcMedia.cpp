@@ -246,15 +246,16 @@ VideoPipeline::VideoPipeline(Display display,
                             recreateRequested = true;
                             break;
                         }
-                        // A large 30 fps NVENC keyframe can take longer to send than
+                        // A large NVENC keyframe can take longer to send than
                         // the pacer's stale-frame deadline. Capture a fresh desktop
                         // after the queue drains, leaving recovery requests pending.
                         // Stop and requested display changes are checked on each pass.
                         // DXGI changes are detected at the next capture, within 1 s.
-                        if (valid && pendingVideoPackets && fps == 30 && encoder && encoder->checkVideoQueue()) {
+                        if (valid && pendingVideoPackets && encoder && encoder->checkVideoQueue()) {
                             const auto elapsed = std::chrono::steady_clock::now() - lastSent;
                             if (shouldDeferCapture(pendingVideoPackets(), targetBitrate_.load(std::memory_order_relaxed),
-                                                   std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count())) {
+                                                   std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),
+                                                   codec, fps)) {
                                 waitForStop(4);
                                 continue;
                             }

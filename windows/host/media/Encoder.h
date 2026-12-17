@@ -14,7 +14,6 @@ struct IMFDXGIDeviceManager;
 struct ICodecAPI;
 
 namespace tv {
-enum class VideoCodec { H264, H265 };
 
 struct EncodedPacket {
     const uint8_t* data = nullptr;

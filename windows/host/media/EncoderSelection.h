@@ -8,6 +8,7 @@
 
 namespace tv {
 
+enum class VideoCodec { H264, H265 };
 enum class H264Profile { Baseline, Main, High };
 
 // Maps a negotiated SDP H.264 profile-level-id (e.g. "640034", "4d0032", "42e01f")
@@ -41,15 +42,16 @@ inline constexpr bool useDesktopNvencTuning(bool nvenc, int width, int height, i
     return nvenc && std::min(width, height) >= 900 && bitrate >= 3000000;
 }
 
-// At 30 fps a large keyframe can keep the sender busy for several frames.
-// Follow live bitrate changes and wait for queued video with either codec.
-// Retain the longer HEVC refresh interval. Recovery can still request a keyframe.
+// On NVIDIA the VBR peak can remain at the opening budget even after
+// the viewer and transport raise their limits. Follow the live target
+// and let the queue drain after a large frame. Recovery can still
+// request a keyframe independently of the periodic refresh interval.
 inline constexpr EncoderTuning encoderTuning(bool nvenc, bool hevc, int width, int height,
                                              int fps, int bitrate) {
     const int gop = hevc ? std::min(7200, fps * 240) : fps * 4;
-    if (useDesktopNvencTuning(nvenc, width, height, bitrate)) {
-        if (fps == 30) return {17, hevc ? gop : fps * 60, true, true};
-        if (!hevc && fps >= 60) return {17, fps * 8};
+    if ((fps == 30 || fps >= 60) && useDesktopNvencTuning(nvenc, width, height, bitrate)) {
+        const unsigned minQP = hevc && fps >= 60 ? 20u : 17u;
+        return {minQP, hevc ? gop : fps * 60, true, true};
     }
     return {20, gop};
 }
@@ -59,14 +61,17 @@ inline constexpr bool requiresFpsReopen(int openedFps, int fps, bool nvenc,
     if (fps == openedFps) return false;
     if (fps > openedFps || fps * 2 < openedFps) return true;
     // At exactly half rate the existing encoder can normally be reused.
-    // Entering the 30 fps NVENC policy also changes the MFT's rate mode.
+    // At 30 fps NVENC uses a different H.264 interval or HEVC quantizer.
     return fps == 30 && useDesktopNvencTuning(nvenc, width, height, bitrate);
 }
 
-// Aim for about 48 ms at 1200 bytes per packet, with a 4 to 48 packet limit.
-// Bound the wait even if the transport stops draining.
-inline constexpr bool shouldDeferCapture(unsigned queued, int bitrate, int64_t sinceFrameMs) {
-    const unsigned limit = static_cast<unsigned>(std::clamp(bitrate / 200000, 4, 48));
+// At 1200 bytes per packet, target about 16 ms for high-rate AVC and
+// 48 ms otherwise. Bound the wait even if the transport stops draining.
+inline constexpr bool shouldDeferCapture(unsigned queued, int bitrate, int64_t sinceFrameMs,
+                                         VideoCodec codec, int fps) {
+    const bool fastAvc = codec == VideoCodec::H264 && fps >= 60;
+    const unsigned limit = static_cast<unsigned>(fastAvc ? std::clamp(bitrate / 600000, 2, 48)
+                                                         : std::clamp(bitrate / 200000, 4, 48));
     return queued > limit && sinceFrameMs < 1000;
 }
 
