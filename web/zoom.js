@@ -1,7 +1,7 @@
 // Only the video moves. The same cached rectangle maps local input to the remote desktop.
 export function createZoom(stage, video) {
   let viewport, frame, baseWidth, baseHeight, savedZoom = null;
-  let stream, displayPath;
+  let stream, displayPath, deferredShortcut = null;
   let scale = 1,
     maxScale = 1,
     dpr = 1,
@@ -153,6 +153,14 @@ export function createZoom(stage, video) {
     } else {
       savedZoom = null;
     }
+    // Rotation can temporarily make Fit larger than the selected shortcut.
+    // Remember the original center through intermediate viewport resizes.
+    const sameSource = width === sourceWidth && height === sourceHeight && nextDisplayPath === displayPath;
+    if (sameSource && deferredShortcut) {
+      ({ u, v, pixelRatio } = deferredShortcut);
+      alignPixels = true;
+    }
+    deferredShortcut = null;
     viewport = next;
     dpr = nextDpr;
     sourceWidth = width;
@@ -162,7 +170,10 @@ export function createZoom(stage, video) {
     const fit = Math.min(next.width / width, next.height / height);
     // Keep an explicit shortcut through a temporary adaptive downscale.
     // Restore sharp edges when the same pixel ratio becomes available again.
-    if (!pixelRatio || (!adaptiveResize && fit * dpr > pixelRatio + 1e-6)) alignPixels = false;
+    if (!pixelRatio || (!adaptiveResize && fit * dpr > pixelRatio + 1e-6)) {
+      if (alignPixels && pixelRatio && sameSource) deferredShortcut = { u, v, pixelRatio };
+      alignPixels = false;
+    }
     // Allow generous pinch zoom on phones even in landscape or 1x streams.
     maxScale = Math.max(5, 2 / (fit * dpr));
     baseWidth = width * fit;
@@ -185,6 +196,7 @@ export function createZoom(stage, video) {
     kbUserPanned = keyboardInset > 0;
     // Let pinches start from the current zoom if a resize lowered the limit.
     const pinchLimit = Math.max(maxScale, scale);
+    deferredShortcut = null;
     alignPixels = align;
     place(
       Math.max(1, Math.min(pinchLimit, requested)),
@@ -311,6 +323,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
   let imageWidth = 0, imageHeight = 0, imageLeft = 0, imageTop = 0;
   let cachedFrame = null, cachedScrollLeft = 0, cachedScrollTop = 0;
   let appliedW = -1, appliedH = -1, appliedL = -1, appliedT = -1;
+  let actualDpr = 0, appliedScale = 1;
   stage.classList.add('desktopView');
   extent.hidden = false;
 
@@ -340,17 +353,19 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     return gap > 1 ? Math.floor(gap / 2) / dpr : 0;
   }
 
-  function applyLayout(w, h, l, t) {
-    if (w === appliedW && h === appliedH && l === appliedL && t === appliedT) return;
+  function applyLayout(w, h, l, t, paintScale = 1) {
+    if (w === appliedW && h === appliedH && l === appliedL && t === appliedT && paintScale === appliedScale) return;
     appliedW = w;
     appliedH = h;
     appliedL = l;
     appliedT = t;
+    appliedScale = paintScale;
     extent.style.width = w + 'px';
     extent.style.height = h + 'px';
-    video.style.width = w + 'px';
-    video.style.height = h + 'px';
-    video.style.transform = 'translate(' + l + 'px,' + t + 'px)';
+    video.style.width = w / paintScale + 'px';
+    video.style.height = h / paintScale + 'px';
+    video.style.transform = 'translate(' + l + 'px,' + t + 'px)' +
+      (paintScale === 1 ? '' : ' scale(' + paintScale + ')');
   }
 
   function measure() {
@@ -364,6 +379,12 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     const dpr = currentDpr();
     const width = Math.max(0, bounds.width - scrollbarSize(bounds.width, offsetWidth, clientWidth));
     const height = Math.max(0, bounds.height - scrollbarSize(bounds.height, offsetHeight, clientHeight));
+    // On a move between monitors the same remote point can have a very
+    // different CSS offset. Read the old center before changing the extent.
+    const keepCenter = viewMode === 'actual' && actualDpr && dpr !== actualDpr && imageWidth && imageHeight;
+    const u = keepCenter && (stage.scrollLeft + viewport.width / 2 - imageLeft) / imageWidth;
+    const v = keepCenter && (stage.scrollTop + viewport.height / 2 - imageTop) / imageHeight;
+    actualDpr = viewMode === 'actual' ? dpr : 0;
     viewport = { left: bounds.left, top: bounds.top, width, height };
     if (!width || !height || !videoWidth || !videoHeight) {
       imageWidth = 0;
@@ -389,7 +410,17 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       width: imageWidth,
       height: imageHeight,
     };
-    applyLayout(imageWidth, imageHeight, imageLeft, imageTop);
+    // Let the compositor enlarge a source-sized box instead of rounding
+    // fractional CSS dimensions before drawing the video. For smaller
+    // boxes, divide both source dimensions by the same integer so the
+    // untransformed video cannot extend the scrollable area.
+    const paintScale = viewMode === 'actual' ? scale * Math.ceil(1 / scale) : 1;
+    applyLayout(imageWidth, imageHeight, imageLeft, imageTop, paintScale);
+    if (keepCenter) {
+      const scroll = (point, length, size) =>
+        Math.max(0, Math.min(length - size, Math.round((point * length - size / 2) * dpr) / dpr));
+      stage.scrollTo(scroll(u, imageWidth, width), scroll(v, imageHeight, height));
+    }
   }
 
   new ResizeObserver(measure).observe(stage);
@@ -428,6 +459,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     get viewMode() { return viewMode; },
     setViewMode(next) {
       viewMode = next;
+      actualDpr = 0;
       stage.classList.toggle('actualPixels', next === 'actual');
       stage.scrollTo(0, 0);
       measure();

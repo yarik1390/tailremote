@@ -149,6 +149,7 @@ body.view-mode {
   pointer-events: none;
   display: block;
 }
+#stage.desktopView.actualPixels #screen,
 #screen.pixelScale {
   image-rendering: pixelated;
 }

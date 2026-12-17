@@ -168,6 +168,33 @@ test('pixel rendering follows the selected ratio through rotation, density and k
   assert.equal(h.video.classList.contains('pixelScale'), false);
 });
 
+test('a rotation that temporarily requires Fit restores the chosen ratio and pan', () => {
+  const portrait = { left: 0, top: 0, width: 390, height: 844 };
+  const landscape = { left: 0, top: 0, width: 844, height: 390 };
+  const h = createHarness({ stageRect: portrait, videoWidth: 1280, videoHeight: 720, dpr: 3 });
+  h.view.setPixelRatio(1);
+  h.view.panBy(-12, 0);
+  const before = h.focalPoint();
+  for (const action of ['rotate back', 'Fit', 'pinch', 'other display']) {
+    h.view.setPixelRatio(1);
+    h.setStageRect(landscape);
+    assert.equal(h.view.canSetPixelRatio(1), false);
+    assert.equal(h.view.selectedPixelRatio, 0);
+    assert.equal(h.video.classList.contains('pixelScale'), false);
+    h.setStageRect({ ...landscape, height: 370 });
+    if (action === 'Fit') h.view.setPixelRatio(0);
+    if (action === 'pinch') h.view.zoomAt(1.25, { x: 400, y: 200 });
+    if (action === 'other display') window.location.pathname = '/display/other';
+    h.setStageRect(portrait);
+    if (action === 'rotate back') {
+      assert.equal(h.view.selectedPixelRatio, 1);
+      assertNear(h.focalPoint().u, before.u);
+    } else {
+      assert.equal(h.view.selectedPixelRatio, action === 'pinch' ? null : 0);
+    }
+  }
+});
+
 test('pixel alignment covers both edges of an overflowing image on a fractional stage', () => {
   const stageRect = { left: 3.625, top: 17.375, width: 412.3, height: 310.5 };
   const dpr = 2.625;

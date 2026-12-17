@@ -558,6 +558,18 @@ test('createDesktopView handles fit vs actual pixel scaling and scroll offsets',
   assert.equal(lastQuery, '(resolution: 1.5dppx)');
   assert.equal(view.frame.width, 3840 / 1.5);
   assert.equal(view.frame.height, 2160 / 1.5);
+  // The remote point at the center stays within one physical pixel.
+  const x = (510 - view.frame.left) / view.frame.width;
+  const y = (320 - view.frame.top) / view.frame.height;
+  assert.ok(Math.abs(x - 620 / 1920) * 3840 <= 1);
+  assert.ok(Math.abs(y - 380 / 1080) * 2160 <= 1);
+  stage.scrollLeft = 1560;
+  stage.scrollTop = 840;
+  globalThis.window.devicePixelRatio = 2;
+  densityCb?.();
+  assert.deepEqual(scrolledTo, [920, 480]);
+  assert.equal(view.frame.left, 10 - 920);
+  assert.equal(view.frame.top, 20 - 480);
 
   // Zero video dimensions produce null frame and zeroed styles
   video.videoWidth = 0;
@@ -621,6 +633,10 @@ test('createDesktopView preserves physical pixel alignment across DPR, odd gutte
     { dpr: 1, host: 1.5, pixelRatio: 1 },
     { dpr: 1, host: 2, pixelRatio: 1 },
     { dpr: 1.5, host: 1, pixelRatio: 2 },
+    { dpr: 1.75, host: 1, pixelRatio: 2 },
+    { dpr: 1.75, host: 1.5, pixelRatio: 1 },
+    { dpr: 2.625, host: 1, pixelRatio: 3 },
+    { dpr: 2.625, host: 2.5, pixelRatio: 1 },
     { dpr: 1.25, host: 1, pixelRatio: 1 },
     { dpr: 2, host: 0, pixelRatio: 2 },
     { dpr: 2, host: -1, pixelRatio: 2 },
@@ -636,6 +652,13 @@ test('createDesktopView preserves physical pixel alignment across DPR, odd gutte
     assert.ok(Math.abs(view.frame.height - expectedH) < 1e-6);
     assert.ok(Math.abs(view.frame.width * dpr - Math.round(view.frame.width * dpr)) < 1e-6);
     assert.ok(Math.abs(view.frame.height * dpr - Math.round(view.frame.height * dpr)) < 1e-6);
+    const zoom = Number(video.style.transform.match(/scale\(([^)]+)\)/)?.[1] ?? 1);
+    for (const [axis, expected] of [['width', expectedW], ['height', expectedH]]) {
+      const box = parseFloat(video.style[axis]);
+      assert.ok(box <= expected + 1e-6, 'unscaled video must not add scroll range');
+      assert.ok(Math.abs(box * zoom - expected) < 1e-6);
+      assert.ok(Math.abs(parseFloat(extent.style[axis]) - expected) < 1e-6);
+    }
   }
 
   // Omitted getHostScale defaults to 1

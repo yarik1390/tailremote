@@ -126,6 +126,14 @@ def check_phone_zoom(page):
         assert page.locator('#screen').evaluate(
             'v=>v.style.width === "1280px" && getComputedStyle(v).imageRendering === "pixelated"')
         if ratio == 1:
+            portrait = page.evaluate('videoRect()')
+            page.set_viewport_size(dict(width=844, height=390))
+            page.wait_for_function('!document.querySelector("#screen").classList.contains("pixelScale") && '
+                                   'videoRect()[2] * devicePixelRatio > 1280')
+            page.set_viewport_size(dict(width=390, height=844))
+            page.wait_for_function('document.querySelector("#screen").classList.contains("pixelScale")')
+            restored = page.evaluate('videoRect()')
+            assert all(abs(a - b) <= 1 for a, b in zip(restored, portrait)), (portrait, restored)
             # Start the keyboard pan just before a real decoded-frame resize.
             # Inspect the first paint, before a stale 200 ms transform can finish.
             rects = page.evaluate("""async () => {
@@ -171,10 +179,66 @@ def check_phone_zoom(page):
     assert page.evaluate('[offers.length, changes.length, JSON.stringify(localStorage)]') == before
 
 
+def check_desktop_zoom(page):
+    """A 150% viewer with a 100% host rounds 1.5 device pixels up to two."""
+    page.set_viewport_size(dict(width=1025, height=641))
+    page.locator('#displayButton').evaluate('button => button.click()')
+    page.locator('#panel button[value="actual"]').click()
+    page.wait_for_function('document.querySelector("#stage").classList.contains("actualPixels")')
+    result = page.locator('#screen').evaluate("""v => {
+        const {left, top, width, height} = v.getBoundingClientRect();
+        return [left, top, width, height].map(a => a * devicePixelRatio);
+    }""")
+    x, y, width, height = result
+    assert abs(x - round(x)) < 0.05 and abs(y - round(y)) < 0.05, result
+    assert abs(width - 1280) < 0.1 and abs(height - 720) < 0.1, result
+    assert page.locator('#screen').evaluate(
+        'v=>v.style.width === "640px" && getComputedStyle(v).imageRendering === "pixelated"')
+    page.set_viewport_size(dict(width=720, height=420))
+    page.wait_for_function('stage.scrollWidth > stage.clientWidth && stage.scrollHeight > stage.clientHeight')
+    page.evaluate('stage.scrollTo(37, 29)')
+    page.wait_for_function("""() => {
+        const rect = document.querySelector('#screen').getBoundingClientRect();
+        return stage.scrollLeft > 35 && stage.scrollTop > 27 &&
+            Math.abs(rect.left + stage.scrollLeft) < 0.1 && Math.abs(rect.top + stage.scrollTop) < 0.1;
+    }""")
+    page.set_viewport_size(dict(width=520, height=290))
+    page.wait_for_function('stage.clientWidth <= 520')
+    page.evaluate('stage.scrollTo(132, 80)')
+    center = """v => {
+        const r = v.getBoundingClientRect();
+        return [(stage.clientWidth / 2 - r.x) / r.width, (stage.clientHeight / 2 - r.y) / r.height];
+    }"""
+    video = page.locator('#screen')
+    before = video.evaluate(center)
+    session = page.context.new_cdp_session(page)
+    try:
+        # A DPR-only DevTools override does not send Chrome's resize event.
+        for width, density in ((518, 2), (520, 1.5)):
+            session.send('Emulation.setDeviceMetricsOverride', dict(
+                width=width, height=290, deviceScaleFactor=density, mobile=False))
+            page.wait_for_function('d => devicePixelRatio === d && '
+                                   'Math.abs(document.querySelector("#screen").getBoundingClientRect().width * d - 1280) < .1',
+                                   arg=density)
+            after = video.evaluate(center)
+            assert all(abs(a - b) * n <= 1.05 for a, b, n in zip(before, after, (1280, 720))), (before, after)
+            before = after
+    finally:
+        session.detach()
+    page.locator('#panel button[value="fit"]').click()
+    page.wait_for_function('!stage.scrollLeft && !stage.scrollTop && !stage.classList.contains("actualPixels")')
+    assert video.evaluate('v=>getComputedStyle(v).imageRendering === "auto"')
+    page.locator('#panel').evaluate('panel => panel.close()')
+    page.set_viewport_size(dict(width=1920, height=1200))
+    page.wait_for_function('Math.abs(document.querySelector("#screen").getBoundingClientRect().width - 1920) < 1')
+    assert page.evaluate('offers.length === 1')
+
+
 def check(browser, phone):
-    viewport = dict(width=390, height=844) if phone else dict(width=1440, height=900)
+    # Keep the desktop's 2880 x 1800 physical bounds at 150% scaling.
+    viewport = dict(width=390, height=844) if phone else dict(width=1920, height=1200)
     context = browser.new_context(viewport=viewport, screen=viewport, has_touch=phone,
-                                  is_mobile=phone, device_scale_factor=2)
+                                  is_mobile=phone, device_scale_factor=2 if phone else 1.5)
     page = context.new_page()
     page.set_default_timeout(12000)
     errors = []
@@ -205,6 +269,8 @@ def check(browser, phone):
             assert start['fps'] == 30
             page.wait_for_function('changes.some(c => c.maxBitrateMbps === 5)', timeout=9000)
             check_phone_zoom(page)
+        else:
+            check_desktop_zoom(page)
         page.evaluate('document.querySelector("#qualityButton").click()')
         assert page.input_value('#qualityProfile') == expected
         assert page.locator('#qualityCap option').last.get_attribute('value') == '100'
