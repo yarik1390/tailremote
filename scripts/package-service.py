@@ -20,7 +20,13 @@ if not match:
 version = f"{match[1]}.{match[2]}"
 product = f"{match[1]}-adaptive.{match[2]}"
 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-if archive.with_suffix(".sha256").read_text().split()[0] != digest:
+expected = f"{digest}  {archive.name}".encode("ascii")
+try:
+    with archive.with_suffix(".sha256").open("rb") as checksum:
+        line = checksum.read(len(expected) + 3)
+except OSError:
+    parser.error("Archive digest mismatch. Check the matching .sha256 file.")
+if line not in (expected, expected + b"\n", expected + b"\r\n"):
     parser.error("Archive digest mismatch")
 compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 machine = original = ""
@@ -37,8 +43,9 @@ if args.private_migration:
     suffix = f"-{machine}-PRIVATE.exe"
 
 output = archive.with_name(archive.stem + suffix)
-if output.exists():
-    parser.error("Output already exists")
+output_checksum = output.with_suffix(".sha256")
+if os.path.lexists(output) or os.path.lexists(output_checksum):
+    parser.error("Output or its checksum already exists")
 with tempfile.TemporaryDirectory() as d:
     source = Path(d) / "Package.cs"
     source.write_text(f'''using System.Reflection;
@@ -65,8 +72,19 @@ internal static class Package {{
     if test.returncode:
         detail = test.stderr.decode("utf-8", "replace").strip()
         parser.error(f"Setup self-test failed ({test.returncode}): {detail}")
-    with output.open("xb") as f:
-        f.write(exe.read_bytes())
-line = hashlib.sha256(output.read_bytes()).hexdigest() + "  " + output.name + "\n"
-output.with_suffix(".sha256").write_text(line, encoding="ascii")
+    data = exe.read_bytes()
+    line = hashlib.sha256(data).hexdigest() + "  " + output.name + "\n"
+    # As in package-adaptive.py, publish complete files on the same volume.
+    # On Windows rename fails if a concurrent build has taken either name.
+    with tempfile.TemporaryDirectory(prefix=".adaptive-", dir=output.parent) as stage:
+        partial = Path(stage) / output.name
+        partial_checksum = Path(stage) / output_checksum.name
+        partial.write_bytes(data)
+        partial_checksum.write_bytes(line.encode("ascii"))
+        partial.rename(output)
+        try:
+            partial_checksum.rename(output_checksum)
+        except OSError:
+            output.unlink()
+            raise
 print(line, end="")

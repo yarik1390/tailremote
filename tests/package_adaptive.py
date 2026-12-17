@@ -98,6 +98,43 @@ def esbuild_path(value):
             os.environ["ESBUILD_PATH"] = previous
 
 
+class SetupInputTests(unittest.TestCase):
+    """Reject ambiguous inputs before compiling or running an installer."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="setup-input-")
+        self.addCleanup(folder.cleanup)
+        self.archive = Path(folder.name) / f"TailRemote-Adaptive-{VERSION}-win64.zip"
+        self.archive.write_bytes(b"fixture")
+        self.digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.checksum = self.archive.with_suffix(".sha256")
+        self.checksum.write_text(f"{self.digest}  {self.archive.name}\n", encoding="ascii")
+        self.setup = self.archive.with_name(self.archive.stem + "-Setup.exe")
+
+    def assert_rejected(self, reason):
+        before = tree_digest(self.archive.parent)
+        result = subprocess.run([sys.executable, REPO / "scripts/package-service.py", self.archive],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertEqual(tree_digest(self.archive.parent), before)
+
+    def test_setup_requires_one_checksum_for_the_named_archive(self):
+        for line in ("", "0" * 64 + "  " + self.archive.name, self.digest,
+                     self.digest + "  another.zip", self.digest + "  " + self.archive.name + "\nextra"):
+            with self.subTest(line=line):
+                self.checksum.write_text(line, encoding="ascii")
+                self.assert_rejected("Archive digest mismatch")
+        self.checksum.unlink()
+        self.assert_rejected("Archive digest mismatch")
+
+    def test_setup_preserves_existing_executable_or_checksum(self):
+        for existing in (self.setup, self.setup.with_suffix(".sha256")):
+            with self.subTest(existing=existing.name):
+                existing.write_bytes(b"previous release")
+                self.assert_rejected("already exists")
+                existing.unlink()
+
+
 class PackageAdaptiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -280,7 +317,14 @@ class Program { static void Main() {} }
         original = self.read_zip(package)
         script_gzip = next(name for name in original if name.startswith("Web/app.js.") and name.endswith(".gz"))
         wrong_name = "Web/style.css." + "0" * 64 + ".gz"
+        previous = self.temp / "older.exe"
+        compile_executable(previous, """
+using System.Reflection;
+[assembly: AssemblyInformationalVersion("2.1.0-adaptive.9")]
+class Program { static void Main() {} }
+""")
         for name, value, reason in (
+            ("TailRemote.exe", previous.read_bytes(), "Wrong application version"),
             ("trusted-peers.txt", b"# Test only\n100.64.0.1\n", "empty trusted viewer list"),
             ("BUILD.txt", b"TailRemote Adaptive 2.1.0-adaptive.9\n", "versions do not match"),
             ("Web/style.css", None, "incomplete"),
@@ -372,6 +416,8 @@ function Invoke-WebRequest($Uri, $OutFile, $TimeoutSec, [switch]$UseBasicParsing
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
         installer = self.output / f"TailRemote-Adaptive-{VERSION}-win64-Setup.exe"
         self.assertTrue(installer.is_file())
+        expected = hashlib.sha256(installer.read_bytes()).hexdigest() + "  " + installer.name + "\n"
+        self.assertEqual(installer.with_suffix(".sha256").read_text(encoding="ascii"), expected)
         # Extra arguments must never fall through to the interactive upgrade.
         bad_args = subprocess.run([installer, "--self-test", "--check"], capture_output=True, timeout=15)
         self.assertEqual(bad_args.returncode, 2)

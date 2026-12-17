@@ -154,23 +154,40 @@ internal static class AdaptiveSetup {
         }
     }
 
-    static void Prepare(string stage, byte[] peers) {
-        ReadPayload((zip, files) => {
-            Require(!Directory.Exists(stage), "The staging folder is in use.");
-            Directory.CreateDirectory(stage);
-            Regular(stage);
-            foreach (var e in zip.Entries) {
-                string name = e.FullName.Substring(Prefix.Length);
-                if (name == "trusted-peers.txt") continue;
-                var dest = Path.Combine(stage, name);
-                Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                e.ExtractToFile(dest);
+    static void Prepare(string stage, byte[] peers, Action beforeSwitch) {
+        bool created = false;
+        try {
+            ReadPayload((zip, files) => {
+                Require(!Directory.Exists(stage), "The staging folder is in use.");
+                Directory.CreateDirectory(stage);
+                Regular(stage);
+                created = true;
+                Extract(zip, files, stage, peers);
+            });
+            beforeSwitch();
+        } catch {
+            // Only our new staging directory can be discarded. Once Switch
+            // begins, any remaining files may be needed for recovery.
+            if (created) {
+                Regular(stage);
+                Directory.Delete(stage, true);
             }
-            Require(VersionOf(Path.Combine(stage,"TailRemote.exe")) == Package.Product, "Wrong application version.");
-            File.WriteAllBytes(Path.Combine(stage,"trusted-peers.txt"), peers);
-            files.Add("install-manifest.txt");
-            File.WriteAllLines(Path.Combine(stage,"install-manifest.txt"), files.Select(n => n.Replace('/','\\')));
-        });
+            throw;
+        }
+    }
+
+    static void Extract(ZipArchive zip, HashSet<string> files, string stage, byte[] peers) {
+        foreach (var e in zip.Entries) {
+            string name = e.FullName.Substring(Prefix.Length);
+            if (name == "trusted-peers.txt") continue;
+            var dest = Path.Combine(stage, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            e.ExtractToFile(dest);
+        }
+        Require(VersionOf(Path.Combine(stage,"TailRemote.exe")) == Package.Product, "Wrong application version.");
+        File.WriteAllBytes(Path.Combine(stage,"trusted-peers.txt"), peers);
+        files.Add("install-manifest.txt");
+        File.WriteAllLines(Path.Combine(stage,"install-manifest.txt"), files.Select(n => n.Replace('/','\\')));
     }
 
     static bool Ready(string expected, out int viewers) {
@@ -212,6 +229,11 @@ internal static class AdaptiveSetup {
         if (viewers == 0) return "No viewers are connected right now.";
         if (viewers == 1) return "One connected viewer will disconnect briefly.";
         return viewers + " connected viewers will disconnect briefly.";
+    }
+
+    static bool NoticeStillApplies(int shown, int current) {
+        // Older hosts without a count already warned about all viewers.
+        return shown < 0 || (current >= 0 && current <= shown);
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -296,15 +318,40 @@ internal static class AdaptiveSetup {
         Require(ViewerNotice(-1).StartsWith("Any ") && ViewerNotice(0).StartsWith("No ") &&
                 ViewerNotice(1).StartsWith("One ") && ViewerNotice(3).StartsWith("3 "),
                 "Viewer count message test failed.");
+        Require(NoticeStillApplies(0, 0) && NoticeStillApplies(2, 1) && NoticeStillApplies(-1, 1) &&
+                NoticeStillApplies(-1, -1) && !NoticeStillApplies(0, 1) && !NoticeStillApplies(1, 2) &&
+                !NoticeStillApplies(1, -1), "Viewer count change test failed.");
         ReadPayload(null);
         var root = Path.Combine(Path.GetTempPath(), "TailRemote-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            RehearseSwitch(root);
+        } finally {
+            Regular(root);
+            Directory.Delete(root, true);
+        }
+    }
+
+    static void RehearseSwitch(string root) {
         var live = Path.Combine(root, "current");
         var stage = Path.Combine(root, "stage");
         var backup = Path.Combine(root, "backup");
         var rules = Encoding.ASCII.GetBytes("# test only\r\n");
         Directory.CreateDirectory(live);
         File.WriteAllText(Path.Combine(live, "original"), "test");
-        Prepare(stage, rules);
+        try {
+            Prepare(live, rules, delegate {});
+            throw new Exception("Staging reused an existing folder.");
+        } catch (InvalidOperationException) {
+            Require(File.Exists(Path.Combine(live, "original")), "Staging changed the existing folder.");
+        }
+        try {
+            Prepare(stage, rules, delegate { throw new OperationCanceledException(); });
+            throw new Exception("Staging ignored a canceled upgrade.");
+        } catch (OperationCanceledException) {
+            Require(!Directory.Exists(stage), "Canceled upgrade left a staging folder.");
+        }
+        Prepare(stage, rules, delegate {});
         bool recovered = false;
         try {
             Switch(live, stage, backup, delegate {}, version => {
@@ -318,7 +365,6 @@ internal static class AdaptiveSetup {
         });
         Require(File.ReadAllBytes(Path.Combine(live,"trusted-peers.txt")).SequenceEqual(rules) &&
                 File.Exists(Path.Combine(backup,"original")), "Viewer rules or backup lost.");
-        Directory.Delete(root,true);
     }
 
     [STAThread]
@@ -359,10 +405,18 @@ internal static class AdaptiveSetup {
                                 MessageBoxDefaultButton.Button2) != DialogResult.OK) return 2;
             using (var guard = new Mutex(false, @"Global\TailRemoteAdaptiveUpgrade")) {
                 Require(guard.WaitOne(0), "Another upgrade is already running.");
-                ValidateService();
-                Require(ViewerRules().SequenceEqual(peers), "Viewer settings changed. Restart the upgrade.");
-                Prepare(stage, peers);
-                CloseInterface();
+                Action review = delegate {
+                    Require(ViewerRules().SequenceEqual(peers), "Viewer settings changed. Restart the upgrade.");
+                    Require(NoticeStillApplies(viewers, ValidateService()),
+                            "The connected viewer count increased or is no longer available. " +
+                            "The host is still running. Reopen Setup to review the current connections.");
+                };
+                review();
+                Prepare(stage, peers, delegate {
+                    CloseInterface();
+                    // Closing the panel and tray can take several seconds.
+                    review();
+                });
                 Switch(Live, stage, backup, Stop, Start);
             }
             MessageBox.Show("The updated host is online. Reload open viewer tabs to use the new controls." +
