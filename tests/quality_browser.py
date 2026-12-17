@@ -306,16 +306,25 @@ def check(browser, phone):
         assert page.evaluate('offers[0].maxBitrateMbps') == 16
         page.evaluate('document.querySelector("#qualityButton").click()')
         if not phone:
+            # Adaptation must update the toolbar even with the stream panel closed.
+            page.evaluate('document.querySelector("#qualityButton").click()')
             page.evaluate("window.impaired = true")
             page.wait_for_function('changes.some(c => c.maxBitrateMbps === 3 && c.fps === 60)')
             page.wait_for_function('changes.some(c => c.maxBitrateMbps === 2 && c.fps === 30)')
             assert page.evaluate('changes.every(c => c.captureScale === 100)')
+            assert page.inner_text('#qualityButton .btnLabel') == '≤30 fps'
+            page.evaluate('document.querySelector("#qualityButton").click()')
+            assert page.input_value('#qualityRate') == '60'
+            assert 'Limits 30 fps' in page.inner_text('#qualityReport')
+            assert 'Adapt quality' in page.inner_text('#qualityReason')
             page.wait_for_function('changes.some(c => c.captureScale === 75)', timeout=14000)
             assert '75% size' in page.inner_text('#qualityReport')
             page.evaluate('window.impaired = false')
             page.select_option('#qualityAdapt','off')
             page.wait_for_function('changes.at(-1)?.captureScale === 100')
             assert page.evaluate('changes.at(-1).maxBitrateMbps === 16')
+            assert page.inner_text('#qualityButton .btnLabel') == '≤60 fps'
+            assert page.locator('#qualityReason').is_hidden()
         else:
             page.evaluate("window.refused = window.impaired = true")
             page.wait_for_function("document.querySelector('#qualityReport').textContent.includes('Adaptation paused')")

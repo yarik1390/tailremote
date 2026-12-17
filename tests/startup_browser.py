@@ -153,6 +153,14 @@ class Viewer:
         self.wait("!document.querySelector('#reconnect').hidden")
         assert [(offer['displayID'], offer['fps']) for offer in self.offers] == [(display_id, fps)], self.offers
 
+    def expect_limits(self, fps, reason):
+        self.page.evaluate('document.querySelector("#qualityButton").click()')
+        assert self.page.evaluate('qualityRate.value') == '120'
+        assert self.page.evaluate('qualityButton.querySelector(".btnLabel").textContent') == f'≤{fps} fps'
+        assert f'Limits {fps} fps' in self.page.evaluate('qualityReport.textContent')
+        assert self.page.evaluate('qualityReason.hidden') == (not reason)
+        assert reason in self.page.evaluate('qualityReason.textContent')
+
 
 @contextmanager
 def viewer(browser, refresh_rate, inline=None):
@@ -174,6 +182,7 @@ def slow_host_without_frames(browser):
         assert test.status_requests == ['GET']
         test.release_module()
         test.expect_offer('primary', 60)
+        test.expect_limits(60, 'host display')
         assert test.page.evaluate('startupClock.fallbackPending && startupClock.frameCount === 0')
         assert test.status_requests == ['GET']
     print('PASS: 60 Hz offers before any frame or fallback and reuses the early status request')
@@ -203,6 +212,7 @@ def fast_host_with_early_frames(browser, inline, early_frames, hz):
             assert test.page.evaluate('startupClock.fallbackPending')
             test.frames(15 - early_frames, hz)
         test.expect_offer('primary', hz)
+        test.expect_limits(hz, '' if hz == 120 else 'viewer refresh')
         assert test.page.title().startswith('Inline host')
         assert test.page.evaluate('!startupClock.fallbackPending && !window.__trInitialStatus')
         assert not test.status_requests, test.status_requests
@@ -210,6 +220,17 @@ def fast_host_with_early_frames(browser, inline, early_frames, hz):
         assert refreshed == 'Fetched host'
         assert test.status_requests == ['GET']
     print(f'PASS: {hz} Hz from {early_frames} early frames and one-use {inline} inline status')
+
+
+def matching_or_unknown_refresh(browser):
+    for host_rate, reason in [(60, 'host display and viewer refresh'), (0, 'Host refresh unknown')]:
+        with viewer(browser, host_rate, 'windows') as test:
+            test.open()
+            test.frames(15, 60)
+            test.release_module()
+            test.expect_offer('primary', 60)
+            test.expect_limits(60, reason)
+    print('PASS: matching caps and unknown host refresh have distinct explanations')
 
 
 def changed_while_sampling(browser):
@@ -237,6 +258,7 @@ def fast_host_with_suspended_frames(browser):
         assert test.page.evaluate('startupClock.frameCount') == 0
         test.page.evaluate('startupClock.expire()')
         test.expect_offer('primary', 60)
+        test.expect_limits(60, 'timed out')
         assert test.status_requests == ['GET']
     print('PASS: suspended refresh sampling falls back to 60 Hz on a 120 Hz host')
 
@@ -268,6 +290,8 @@ if __name__ == '__main__':
             capped_profile_without_frames(browser, 'office', 60)
             fast_host_with_early_frames(browser, inline='windows', early_frames=15, hz=120)
             fast_host_with_early_frames(browser, inline='separate', early_frames=8, hz=90)
+            fast_host_with_early_frames(browser, inline='windows', early_frames=15, hz=60)
+            matching_or_unknown_refresh(browser)
             changed_while_sampling(browser)
             fast_host_with_suspended_frames(browser)
             back_during_refresh_sampling(browser)

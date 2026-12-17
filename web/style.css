@@ -656,6 +656,11 @@ body.view-mode {
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
+#qualityReason:not([hidden]) {
+  display: block;
+  color: var(--ink);
+  margin-top: 4px;
+}
 #qualityReport strong {
   display: block;
   color: var(--ink);

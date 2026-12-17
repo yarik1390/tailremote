@@ -1,4 +1,4 @@
-import { preset, restoreQuality, streamLimits, initialBudget, needsMobileOffer, nextQualityRevision } from './quality.js';
+import { preset, rates, restoreQuality, streamLimits, initialBudget, needsMobileOffer, nextQualityRevision } from './quality.js';
 import { api, isNetworkError } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
@@ -38,6 +38,10 @@ import {
   stopSession,
 } from './session.js';
 
+function refreshTier(hz) {
+  return hz >= 110 ? 120 : hz >= 82 ? 90 : 60;
+}
+
 function measureViewerHz() {
   return new Promise((resolve) => {
     let done = false;
@@ -46,7 +50,7 @@ function measureViewerHz() {
       done = true;
       resolve(hz);
     };
-    const fallback = setTimeout(() => finish(60), 400);
+    const fallback = setTimeout(() => finish(null), 400);
     const deltas = [];
     const frames = window.__trFrames || [];
     delete window.__trFrames;
@@ -62,7 +66,7 @@ function measureViewerHz() {
       deltas.sort((a, b) => a - b);
       const median = deltas[Math.floor(deltas.length / 2)];
       const hz = median > 0 ? 1000 / median : 60;
-      finish(hz >= 110 ? 120 : hz >= 82 ? 90 : 60);
+      finish(refreshTier(hz));
     };
     step();
   });
@@ -94,7 +98,7 @@ function startViewer() {
   const panel = $('panel');
   let host, display, prefs, input, panels, transfer;
   let hideTimer;
-  let viewerHz = 60;
+  let viewerHz; // undefined while sampling, null if the browser did not deliver frames in time
   let selectionGeneration = 0;
 
   const getHost = () => host;
@@ -112,14 +116,20 @@ function startViewer() {
   const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
 
-  function availableFps() {
-    const rawHost = Number(display?.refreshRate) || 60;
-    const hostHz = rawHost >= 110 ? 120 : rawHost >= 82 ? 90 : 60;
-    const cap = Math.min(hostHz, viewerHz);
-    return [30, 60, 90, 120].filter((f) => f <= cap);
-  }
   function streamMode(p = prefs, level = 0) {
-    return streamLimits(p, availableFps(), level);
+    const hostRate = Number(display?.refreshRate);
+    const hostHz = refreshTier(hostRate);
+    const cap = Math.min(hostHz, viewerHz ?? 60);
+    const mode = streamLimits(p, rates.filter(f => f <= cap), level);
+    if (mode.fps >= p.fpsLimit) return mode;
+    if (mode.fps < cap) mode.reason = 'Adapt quality lowered the frame limit.';
+    else if (!(hostRate > 0)) mode.reason = 'Host refresh unknown. Using 60 fps.';
+    else if (hostHz === viewerHz) mode.reason = 'Limited by host display and viewer refresh.';
+    else if (hostHz === cap) mode.reason = 'Limited by the host display.';
+    else if (viewerHz === null) mode.reason = 'Refresh check timed out. Reload with this tab visible.';
+    else if (viewerHz === undefined) mode.reason = 'Viewer refresh was still being checked. Try applying the limit again.';
+    else mode.reason = 'Limited by viewer refresh. Check the viewing display’s refresh rate.';
+    return mode;
   }
 
   // Overlap refresh measurement with setup. Only fast displays need the result.
@@ -166,7 +176,8 @@ function startViewer() {
     const curH = isWin ? (display.pixelHeight || display.height) : display.height;
     const mismatch = !phoneViewer && (curW !== target.width || curH !== target.height);
     $('displayMismatchDot').hidden = !mismatch;
-    setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : prefs.fps + ' fps');
+    const fps = panels?.activeMode()?.fps ?? prefs.fps;
+    setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : '≤' + fps + ' fps');
     $('qualityButton').title = t('toolbar.streamTitle');
   }
 
@@ -523,6 +534,7 @@ function startViewer() {
     refreshSound,
     scheduleHide,
     onFirstFrame: () => {
+      refreshBadges();
       if (!hasPlayedFirstFrame) {
         hasPlayedFirstFrame = true;
         initialHideUntil = performance.now() + 2800;

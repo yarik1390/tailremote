@@ -495,6 +495,10 @@ export function installPanels({
 
   let governor, owner, settings, lastMode, lastHint;
   let retryAt = 0, failures = 0;
+  function activeMode() {
+    return owner && owner === getCurrent() && settings === getPrefs() ? lastMode : null;
+  }
+
   function resetQuality(session, prefs) {
     retryAt = failures = 0;
     owner = session;
@@ -530,8 +534,10 @@ export function installPanels({
         await api('/api/sessions/' + encodeURIComponent(session.id) + '/stream', 'POST', payload, 6000);
         if (!valid()) return;
         session.scaled = payload.captureScale < 100;
+        const rateChanged = lastMode.fps !== mode.fps;
         lastMode = mode;
         retryAt = failures = 0;
+        if (rateChanged) refreshBadges();
         syncQualityUi?.();
       } catch (error) {
         // Aborting a fetch does not cancel the server's write. A legacy host
@@ -615,7 +621,7 @@ export function installPanels({
     const profile = field('qualityProfile', t('panel.streamMode'),
       Object.entries(profiles).map(([id, [title]]) => [id, id === 'auto' ? t('panel.auto')
         : id === 'saver' ? t('panel.dataSaver') : title]), (id) => applyQuality(preset(id, getHost())));
-    const rate = field('qualityRate', 'Frame limit', rates.map(n => [n, n + ' fps']),
+    const rate = field('qualityRate', 'Requested FPS', rates.map(n => [n, n + ' fps']),
       v => custom({ fpsLimit: Number(v) }));
     const cap = field('qualityCap', 'Bitrate limit',
       Array.from({ length: bitrateCeiling(getHost()) }, (_, i) => [i+1, (i+1) + ' Mbps']), v => custom({ bitrate: Number(v) }));
@@ -632,7 +638,10 @@ export function installPanels({
     report.id = 'qualityReport';
     const live = el('strong', 'Waiting for media…');
     const limits = el('span');
-    report.append(live, limits);
+    const reason = el('span');
+    reason.id = 'qualityReason';
+    rate.setAttribute('aria-describedby', reason.id);
+    report.append(live, limits, reason);
     content.append(report);
     syncQualityUi = () => {
       profile.value = prefs.profile;
@@ -640,8 +649,10 @@ export function installPanels({
       cap.value = prefs.bitrate ?? '';
       size.value = prefs.resolution;
       adaptive.value = !prefs.adaptive ? 'off' : prefs.keepResolution && getHost()?.adaptiveScale ? 'keep' : 'on';
-      const current = owner === getCurrent() && settings === prefs;
-      const mode = current ? lastMode : { ...streamMode(prefs), maxBitrateMbps: initialBudget(prefs) };
+      const current = activeMode();
+      const mode = current ?? { ...streamMode(prefs), maxBitrateMbps: initialBudget(prefs) };
+      reason.hidden = !mode.reason;
+      reason.textContent = mode.reason ?? '';
       limits.textContent = [
         'Limits ' + mode.fps + ' fps',
         mode.maxBitrateMbps && mode.maxBitrateMbps + ' Mbps',
@@ -877,5 +888,5 @@ export function installPanels({
     };
   };
 
-  return { closePanel, refreshUpdate, setDataSaver, sampleQuality, get streamStats() { return streamStats; } };
+  return { closePanel, refreshUpdate, setDataSaver, sampleQuality, activeMode, get streamStats() { return streamStats; } };
 }
