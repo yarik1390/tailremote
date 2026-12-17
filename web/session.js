@@ -217,6 +217,7 @@ export function initSession({
   let hevcAutoFallback = false;
   const hevcTracker = createHevcFallbackTracker();
   let foregroundWatchdog = null;
+  let visibilityGeneration = 0;
 
   clearConnectOverlay = () => clearTimeout(connectOverlayTimer);
   setSuppressAutoReconnect = (value) => { suppressAutoReconnect = value; };
@@ -575,6 +576,7 @@ export function initSession({
         stream.addTrack(track);
         if (track.kind === 'video') {
           session.videoReceiver = receiver;
+          session.videoStream = stream;
           video.srcObject = stream;
           ensureVideoPlaying();
           track.onunmute = () => {
@@ -728,6 +730,10 @@ export function initSession({
   };
 
   const recoverConnection = (event) => {
+    if (event?.type === 'visibilitychange') {
+      ++visibilityGeneration;
+      clearTimeout(foregroundWatchdog);
+    }
     if (document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect || !getDisplay()) return;
     const state = current?.pc?.connectionState;
     if (pendingReconnect || !current || state === 'disconnected' || state === 'failed' || state === 'closed') {
@@ -738,7 +744,7 @@ export function initSession({
     if (state === 'connected') {
       current.armFirstFrameWatchdog?.();
     }
-    if (state === 'connected' && video.srcObject) {
+    if (state === 'connected' && current.videoStream) {
       const session = current;
       const playVideo = () => {
         if (current !== session) return;
@@ -751,25 +757,34 @@ export function initSession({
         });
       };
       if (event?.type === 'visibilitychange') {
+        const generation = visibilityGeneration;
+        const sameVisit = () => generation === visibilityGeneration && current === session &&
+          document.visibilityState === 'visible';
+        const canReconnect = () => sameVisit() && !hostUpdating && !suppressAutoReconnect &&
+          session.pc.connectionState === 'connected';
         session.sendRaw('request-keyframe');
         if (touchViewer) {
-          const activeStream = video.srcObject;
+          // A second app switch can hide this page before the next paint.
+          // Keep the stream on its session so the next resume can reattach it.
           video.srcObject = null;
-          requestAnimationFrame(() => {
-            if (current !== session || document.visibilityState !== 'visible') return;
-            if (!video.srcObject) video.srcObject = activeStream;
+          const reattach = () => {
+            clearTimeout(fallback);
+            if (!sameVisit() || video.srcObject) return;
+            video.srcObject = session.videoStream;
             playVideo();
-          });
+          };
+          // Painting can stay suspended briefly after the page is visible.
+          const fallback = setTimeout(reattach, 250);
+          requestAnimationFrame(reattach);
         } else if (video.paused) {
           playVideo();
         }
-        clearTimeout(foregroundWatchdog);
         readDecodedFrames(session.pc).then((before) => {
-          if (before === null || current !== session) return;
+          if (before === null || !canReconnect()) return;
           foregroundWatchdog = setTimeout(async () => {
-            if (current !== session || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
+            if (!canReconnect()) return;
             const after = await readDecodedFrames(session.pc);
-            if (current !== session || document.visibilityState !== 'visible') return;
+            if (!canReconnect()) return;
             if (after !== null && after <= before) {
               clearAutoReconnect(true);
               connect();

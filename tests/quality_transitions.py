@@ -159,6 +159,72 @@ def click(page, selector):
     page.locator(selector).first.evaluate('element => element.click()')
 
 
+def mobile_rapid_resume(browser):
+    context, page, errors = open_viewer(browser, phone=True)
+    try:
+        page.wait_for_function('control.readyState === "open" && hostPeer.connectionState === "connected"')
+        page.evaluate('senderCanvas.width=1280; senderCanvas.height=720')
+        page.wait_for_function('document.querySelector("#screen").videoWidth === 1280')
+        for ratio in (1, 2):
+            click(page, '#displayButton')
+            page.locator(f'#touchScale button[value="{ratio}"]').tap()
+            page.wait_for_function('!panel.open && document.querySelector("#screen").classList.contains("pixelScale")')
+            check_rapid_resume(page, ratio)
+        assert not errors, errors
+        print('PASS: rapid touch resume restores playback and panned pixel scales without an extra offer')
+    finally:
+        context.close()
+
+
+def check_rapid_resume(page, ratio):
+    result = page.evaluate("""async () => {
+          const v = document.querySelector('#screen'), stream = v.srcObject;
+          const stage = document.querySelector('#stage');
+          const pan = (type, x) => {
+            const touches = x ? [0,1,2].map(identifier =>
+              new Touch({identifier, target:stage, clientX:x+20*identifier, clientY:400})) : [];
+            stage.dispatchEvent(new TouchEvent(type, {touches,targetTouches:touches,
+              changedTouches:touches,bubbles:true,cancelable:true}));
+          };
+          const rect = () => {
+            const {left,top,width,height} = v.getBoundingClientRect();
+            return [left,top,width,height];
+          };
+          const left = rect()[0];
+          pan('touchstart', 145);
+          pan('touchmove', 181);
+          pan('touchend', 0);
+          const original = rect();
+          const keyCount = keyRequests;
+          const show = value => {
+            Object.defineProperty(document, 'visibilityState', {value, configurable:true});
+            document.dispatchEvent(new Event('visibilitychange'));
+          };
+          try {
+            show('hidden');
+            show('visible');
+            const detached = !v.srcObject;
+            show('hidden');
+            await new Promise(requestAnimationFrame);
+            show('visible');
+            await new Promise(requestAnimationFrame);
+            return [detached, v.srcObject === stream, original, original[0]-left, keyRequests-keyCount];
+          } finally {
+            delete document.visibilityState;
+          }
+    }""")
+    assert result[:2] == [True, True] and abs(result[3] - 36) < 1 and result[4] >= 2, result
+    page.wait_for_function('document.querySelector("#screen").videoWidth === 1280')
+    page.wait_for_timeout(1500)
+    final = page.locator('#screen').evaluate("""v => {
+      const {left,top,width,height} = v.getBoundingClientRect();
+      return [[left,top,width,height], v.classList.contains('pixelScale'), v.paused];
+    }""")
+    assert abs(final[0][2] * 2 - 1280 * ratio) <= 1, final
+    assert all(abs(a - b) < 1 for a, b in zip(result[2], final[0])), (result, final)
+    assert final[1:] == [True, False] and page.evaluate('offers.length === 1'), final
+
+
 def mobile_display_sizes(browser):
     context, page, errors = open_viewer(browser, phone=True)
     try:
@@ -515,6 +581,7 @@ if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=CHROME, headless=True)
         try:
+            mobile_rapid_resume(browser)
             mobile_display_sizes(browser)
             mobile_retry_across_displays(browser)
             mobile_retry_preferences(browser)

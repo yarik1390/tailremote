@@ -266,7 +266,12 @@ test('readInboundVideoDiag reads framesDecoded, framesReceived, packetsReceived,
   });
 });
 
-test('visibilitychange foreground watchdog checks decoded frame progress and reconnects only on stall', async (t) => {
+test('visibilitychange foreground watchdog checks decoded frame progress and reconnects only on stall',
+  (t) => checkForeground(t, false));
+test('a rapid app switch restores the touch stream and ignores stale foreground checks',
+  (t) => checkForeground(t, true));
+
+async function checkForeground(t, touchViewer) {
   const elements = new Map();
   const makeEl = () => ({
     hidden: false,
@@ -300,6 +305,9 @@ test('visibilitychange foreground watchdog checks decoded frame progress and rec
   const prevRtpReceiver = globalThis.RTCRtpReceiver;
   const prevScreen = globalThis.screen;
   const prevBroadcastChannel = globalThis.BroadcastChannel;
+  const prevFrame = globalThis.requestAnimationFrame;
+  const paints = [];
+  globalThis.requestAnimationFrame = (fn) => paints.push(fn);
 
   let offerCalls = 0;
   const sentRaw = [];
@@ -397,7 +405,7 @@ test('visibilitychange foreground watchdog checks decoded frame progress and rec
       load: async () => {},
     });
     initSession({
-      touchViewer: false,
+      touchViewer,
       getHost: () => ({ name: 'TestHost', codecs: ['H264'] }),
       getDisplay: () => ({ id: 'disp-1', pixelWidth: 1920, pixelHeight: 1080 }),
       getPrefs: () => ({ fps: 60, audio: false, codec: 'H264', dataSaver: false }),
@@ -424,6 +432,66 @@ test('visibilitychange foreground watchdog checks decoded frame progress and rec
     assert.equal(typeof onVisibilityChange, 'function');
 
     const flush = () => new Promise((r) => setImmediate(r));
+
+    if (touchViewer) {
+      const visibility = (state) => {
+        document.visibilityState = state;
+        onVisibilityChange({ type: 'visibilitychange' });
+      };
+      const paint = () => paints.splice(0).forEach(fn => fn());
+      const stream = video.srcObject;
+      assert.ok(stream);
+      let plays = 0;
+      video.play = async () => { ++plays; };
+      visibility('visible');
+      visibility('hidden');
+      t.mock.timers.tick(250);
+      assert.equal(video.srcObject, null);
+      paint();
+      visibility('visible');
+      // Some mobile browsers delay animation callbacks on resume.
+      t.mock.timers.tick(250);
+      assert.equal(video.srcObject, stream);
+      assert.equal(plays, 1);
+      paint();
+      assert.equal(plays, 1);
+      assert.equal(video.srcObject, stream);
+      await flush();
+      assert.equal(offerCalls, 1);
+
+      // The first read completes after the user has left and returned. It
+      // must not schedule an extra reconnect for an earlier foreground visit.
+      const pending = Promise.withResolvers();
+      const sample = (framesDecoded) => new Map([['video', { type:'inbound-rtp', mediaType:'video', framesDecoded }]]);
+      let reads = 0;
+      activePc.getStats = async () => ++reads === 1 ? pending.promise : sample(reads);
+      visibility('visible');
+      visibility('hidden');
+      visibility('visible');
+      paint();
+      await flush();
+      pending.resolve(sample(100));
+      await flush();
+      t.mock.timers.tick(1200);
+      await flush();
+      assert.equal(reads, 3);
+      assert.equal(offerCalls, 1);
+
+      // A display change may pause reconnect while the second read is in flight.
+      const last = Promise.withResolvers();
+      activePc.getStats = async () => ++reads === 4 ? sample(11) : last.promise;
+      visibility('visible');
+      paint();
+      await flush();
+      t.mock.timers.tick(1200);
+      await flush();
+      assert.equal(reads, 5);
+      sessionMod.setSuppressAutoReconnect(true);
+      last.resolve(sample(11));
+      await flush();
+      assert.equal(offerCalls, 1);
+      return;
+    }
 
     // Missing or null framesDecoded counter must not trigger a spurious reconnect
     for (let i = 0; i < 2; i++) {
@@ -467,5 +535,7 @@ test('visibilitychange foreground watchdog checks decoded frame progress and rec
     globalThis.RTCRtpReceiver = prevRtpReceiver;
     globalThis.screen = prevScreen;
     globalThis.BroadcastChannel = prevBroadcastChannel;
+    if (prevFrame === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevFrame;
   }
-});
+}
