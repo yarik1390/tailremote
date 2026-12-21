@@ -1,6 +1,6 @@
 # TailRemote Adaptive
 
-Preview 2.4.0-adaptive.12 · 21 December 2026 · Windows x64
+Preview 2.4.0-adaptive.13 · 21 December 2026 · Windows x64
 
 This is a modified build of [TailRemote v2.4.0](https://github.com/LewisOrton/tailremote/tree/b75aa6816339f813523d1e7cfd919dca2cec2ce3), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
@@ -16,7 +16,7 @@ The allowlist is an extra device restriction. An approved peer can control the d
 
 For a portable host, use **Quit** from the tray to stop access. With Remote Unlock installed, closing the panel or quitting the tray leaves the service running. Use Windows Services to stop **TailRemote Remote Unlock Service** before editing its viewer list. Restart the service when ready to share again. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
 
-## Viewer changes since Preview 12
+## What changed in Preview 13
 
 - Open **Stream** from the FPS button. Pick one of four modes or edit the limits directly. **Custom** indicates manual or previously saved settings.
 - On desktop, **Text** combines Keep resolution with Auto detail. In a suitable window it asks for the original desktop pixels so the browser only needs to shrink the picture once. Check **Live** and **Painted**. Select **Resolution → Viewer limit** to reduce bandwidth.
@@ -63,7 +63,7 @@ For a portable host, use **Quit** from the tray to stop access. With Remote Unlo
 - For those streams, the host waits for a busy video queue to drain before capturing a fresh frame, for up to one second since the previous frame. At 60 fps and above, H.264 starts waiting at a smaller queue size than HEVC. H.264 requests a periodic keyframe every 60 seconds at the opening frame rate, up from eight seconds. HEVC keeps its 7,200-frame interval. Recovery requests can still trigger earlier keyframes. On a constrained connection a higher average frame rate can still come with longer pauses.
 - Windows checks the size of clipboard text before copying it into the stream. The existing 2 MiB limit applies after UTF-8 conversion. The Windows test host skips clipboard polling and refuses clipboard reads and writes.
 - The upgrade prompt shows the current viewer count when available. Setup checks the count and trusted-device list after confirmation and again after closing the tray, just before stopping the service. If a known count increases or becomes unavailable, or the list changes, Setup cancels the upgrade and discards the staged files. A viewer can still connect between the final check and the restart.
-- Run `TailRemote-Adaptive-2.4.0.12-win64-Setup.exe --check` to check the ZIP checksum, file list, version metadata, blank packaged viewer list, compressed viewer assets and running service without installing. A successful check exits with code 0. The installer performs the same checks before administrator approval. It also verifies the extracted executable’s version during staging, before closing the tray. Only use an installer from a source you trust.
+- Run `TailRemote-Adaptive-2.4.0.13-win64-Setup.exe --check` to check the ZIP checksum, file list, version metadata, blank packaged viewer list, compressed viewer assets and running service without installing. A successful check exits with code 0. The installer performs the same checks before administrator approval. It also verifies the extracted executable’s version during staging, before closing the tray. Only use an installer from a source you trust.
 - After upgrading, **reload each open viewer tab**. A tab can reconnect with its previous controls and resolution limit until reloaded.
 
 ## Changes in Preview 8
@@ -154,7 +154,7 @@ Compare two profiles on the same display and network using a minute of scrolling
 Use Windows x64 with Visual Studio 2022 C++ build tools, a recent Windows SDK, CMake 3.24+, Python and Node 24. From the repository root in PowerShell, run the following. The upstream dependency script downloads the pinned Mbed TLS archive and checks its SHA-256.
 
 ```powershell
-.\windows\build.ps1 -Version 2.4.0-adaptive.12 -Cache "$PWD\dist\build" -UnitTests -HttpTests
+.\windows\build.ps1 -Version 2.4.0-adaptive.13 -Cache "$PWD\dist\build" -UnitTests -HttpTests
 ctest --test-dir dist/build/build-x64 -C Release --output-on-failure
 python tests/windows/test_http_contract.py --host dist/build/build-x64/Release/tailremote-http-test.exe
 node --test tests/*.test.mjs
@@ -174,4 +174,4 @@ python tests/package_adaptive.py
 python scripts/package-adaptive.py --stage-web dist/preview-web
 ```
 
-The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.4.0.12`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.4.0.12-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.4.0.12`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.
+The staging command uses tracked working files. The release command requires a clean checkout and bundles the committed sources in a temporary directory. The local build used MSVC 14.44, SDK 10.0.26100.0 and Ninja Multi-Config with the same Release flags and pinned TLS configuration. Build output is not expected to be byte-identical across toolchains. From a clean committed checkout, package with `python scripts/package-adaptive.py dist/build/build-x64/Release dist 2.4.0.13`. For future releases increment the last number in both the build and packaging commands. Build the optional service upgrade with `python scripts/package-service.py dist/TailRemote-Adaptive-2.4.0.13-win64.zip` on Windows with .NET Framework 4.8. The packager rehearses setup and rollback without stopping the service. Publish the generic Setup executable, ZIP and their checksums on the tested commit with a matching tag such as `adaptive-2.4.0.13`. The update checker expects this naming convention and a GitHub asset digest. Keep private peer lists out of version control. If other people use your modified network service, offer them its corresponding source under the AGPL.

@@ -54,6 +54,14 @@ int main() {
         CHECK(update.info.version == "2.4.0-adaptive.12");
         CHECK(!selectRelease(with12, update.info.version, service).updateAvailable);
     }
+    const std::string v13 = "2.4.0.13";
+    const auto with13 = "[" + release(v13, asset(v13) + "," + asset(v13, true)) + "," + with12.substr(1);
+    for (bool service : {false, true}) {
+        const auto update = selectRelease(with13, "2.4.0-adaptive.12", service);
+        CHECK(update.ok && update.updateAvailable && update.info.isSetup == service);
+        CHECK(update.info.version == "2.4.0-adaptive.13");
+        CHECK(!selectRelease(with13, update.info.version, service).updateAvailable);
+    }
     CHECK(!check(preview + "," + preview).ok);
     CHECK(!check(list + "," + release(next, "")).ok);
     CHECK(!check(release(next, asset(next, true))).ok);
