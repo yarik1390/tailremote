@@ -2,7 +2,7 @@
 
 Preview 2.4.0-adaptive.11 · 21 December 2026 · Windows x64
 
-This is a modified build of [TailRemote v2.4.0](https://github.com/LewisOrton/tailremote/tree/2428660d00e098b295bf7ccb09f78dc0646905ce), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
+This is a modified build of [TailRemote v2.4.0](https://github.com/LewisOrton/tailremote/tree/b75aa6816339f813523d1e7cfd919dca2cec2ce3), under AGPL-3.0. The portable executable is unsigned. Keep the matching source and license notices with it. Upstream download links, signatures and benchmark numbers do not apply to this build.
 
 ## First connection
 
