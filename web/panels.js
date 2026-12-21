@@ -535,11 +535,12 @@ export function installPanels({
   }
   $('displayButton').onclick = () => openDisplayPanel($('displayButton'));
 
-  function preference(key, value) {
+  function preference(key, value, force = false) {
     const prefs = getPrefs();
-    if (prefs[key] === value) return;
+    if (!force && prefs[key] === value) return;
     prefs[key] = value;
     if (key === 'codec') {
+      if (value === 'H264') prefs.hdr = false;
       onCodecChange?.();
       // A manual codec edit during a bounded retry commits the shown size.
       // Reloading the regular Data Saver preset would lose that limit.
@@ -552,6 +553,7 @@ export function installPanels({
     save();
     refreshBadges();
     connect();
+    streamStats?.reset(getCurrent());
   }
 
   let governor, owner, settings, lastMode, lastHint;
@@ -805,9 +807,26 @@ export function installPanels({
     const toggle = [['off', t('panel.off')], ['on', t('panel.on')]];
     const hdr = el('div');
     details.append(hdr);
+    // A display refresh can replace prefs while the old HDR session is live.
+    // Always let Off retire that session, even when the preference is already off.
+    const hasHdrSession = () => getCurrent()?.requestedHdr || getCurrent()?.outputHdr === true;
     const selectHdr = segmentedField(hdr, t('panel.hdr'), toggle, prefs.hdr ? 'on' : 'off',
-      (v) => preference('hdr', v === 'on'));
-    hdr.hidden = getDisplay()?.hdr !== true;
+      (v) => preference('hdr', v === 'on', v === 'off' && hasHdrSession()));
+    const hdrOn = hdr.querySelector('button[value="on"]');
+    const canUseH264 = supported.includes('H264');
+    const restoreSdr = el('button', canUseH264 ? 'Restore SDR · H.264' : 'Restore SDR', 'panelActionBtn');
+    restoreSdr.type = 'button';
+    restoreSdr.id = 'restoreSdr';
+    restoreSdr.onclick = () => canUseH264 ? preference('codec', 'H264', true) : preference('hdr', false, true);
+    content.append(restoreSdr);
+    function syncHdr() {
+      restoreSdr.hidden = !prefs.hdr && !hasHdrSession();
+      hdr.hidden = getDisplay()?.hdr !== true && restoreSdr.hidden;
+      hdrOn.disabled = getDisplay()?.hdr !== true || prefs.codec === 'H264';
+      hdrOn.title = prefs.codec === 'H264' ? 'HDR requires Auto or H265' : '';
+      selectHdr(prefs.hdr ? 'on' : 'off');
+    }
+    syncHdr();
     if (canSwapCtrlCmd(getHost()?.platform, touchViewer)) {
       segmentedField(details, t('panel.swapCtrlCmd'), toggle,
         getSwapCtrlCmd?.() ? 'on' : 'off', (v) => setSwapCtrlCmd?.(v === 'on'));
@@ -911,16 +930,17 @@ export function installPanels({
       );
     }
     function readSender(record) {
+      syncHdr();
       if (!details.open) return;
       sender.textContent =
-        mediaReadout(
+        join(mediaReadout(
           record,
           'encoderImplementation',
           'powerEfficientEncoder',
           'totalEncodeTime',
           'framesEncoded',
           previousSender,
-        ) || 'Waiting for encoder…';
+        ), typeof record.hdr === 'boolean' && (record.hdr ? 'HDR' : 'SDR')) || 'Waiting for encoder…';
       lastNetworkPath = record.networkPath || '';
       renderNetwork();
       previousSender = record;
@@ -966,8 +986,7 @@ export function installPanels({
         // replacing the connection or closing this panel.
         prefs = next;
         selectHud(prefs.hud ? 'on' : 'off');
-        hdr.hidden = getDisplay()?.hdr !== true;
-        selectHdr(prefs.hdr ? 'on' : 'off');
+        syncHdr();
         codecSelect.value = prefs.codec;
         previousSession = session;
         previousSender = null;

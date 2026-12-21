@@ -437,6 +437,7 @@ export function initOverlay({
           .then((rec) => {
             if (!valid()) return;
             hudPath = rec.networkPath || '';
+            session.outputHdr = rec.hdr;
             setRevealRelayState(hudPath);
             getPanels()?.streamStats?.readSender(rec);
           })

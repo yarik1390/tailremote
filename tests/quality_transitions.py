@@ -118,14 +118,14 @@ window.fetch = async (input, init = {}) => {
     statsRequests.push(stats[1]);
     window.statsDeadline = init.signal instanceof AbortSignal;
     if (window.heldStatsSession === stats[1]) await waitForRelease();
-    return jsonResponse({encoderImplementation:'encoder-' + stats[1], networkPath:'direct'});
+    return jsonResponse({encoderImplementation:'encoder-' + stats[1], networkPath:'direct', hdr:window.encoderHdr});
   }
   return baseFetch(input, init);
 };
 """
 
 
-def open_viewer(browser, legacy=False, phone=False, windowed=False):
+def open_viewer(browser, legacy=False, phone=False, windowed=False, hdr=False):
     options = dict(viewport=dict(width=1440, height=900))
     if windowed:
         options = dict(viewport=dict(width=1152, height=648), screen=dict(width=1280, height=720),
@@ -153,6 +153,17 @@ def open_viewer(browser, legacy=False, phone=False, windowed=False):
 
     context.route('**/*', route)
     fixture = FIXTURE.replace('3840', '2560').replace('2160', '1440') if windowed else FIXTURE
+    if hdr:
+        fixture = fixture.replace("codecs:['H264']", "codecs:['H264','H265']").replace('primary:true,', 'primary:true,hdr:true,')
+        fixture += """
+        const capabilities = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver);
+        RTCRtpReceiver.getCapabilities = kind => {
+          const result = capabilities(kind);
+          if (kind === 'video' && !result.codecs.some(c => c.mimeType === 'video/H265' && c.sdpFmtpLine?.includes('profile-id=2')))
+            result.codecs.push({mimeType:'video/H265',clockRate:90000,sdpFmtpLine:'profile-id=2'});
+          return result;
+        };
+        """
     page.add_init_script(fixture + '\n' + TRANSITIONS + ('\nwindow.legacy = true;' if legacy else ''))
     page.goto('https://viewer.test/display/two' if phone else 'https://viewer.test/')
     page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
@@ -532,6 +543,69 @@ def display_removed_with_stream_panel_open(browser):
         context.close()
 
 
+def hdr_recovery(browser):
+    context, page, errors = open_viewer(browser, hdr=True)
+    try:
+        key = "JSON.parse(localStorage.getItem('tailremote.display.one'))"
+        def reconnect(count):
+            page.wait_for_function(f'offers.length === {count} && hostPeer.connectionState === "connected"')
+        click(page, '#qualityButton')
+        page.locator('#panel summary').first.click()
+        controls = page.locator('[aria-label="HDR"]')
+        controls.locator('[value="on"]').click()
+        reconnect(2)
+        assert page.evaluate('offers.at(-1).hdr === true')
+        codec = page.locator('#panel details select').first
+        codec.select_option('H264')
+        reconnect(3)
+        assert page.evaluate("!offers.at(-1).hdr && offers.at(-1).codec === 'H264'")
+        assert page.evaluate(key + '.hdr === false'), 'H264 left the saved HDR request on'
+        codec.select_option('auto')
+        reconnect(4)
+        assert page.evaluate('!offers.at(-1).hdr')
+        controls.locator('[value="on"]').click()
+        reconnect(5)
+        controls.locator('[value="off"]').click()
+        reconnect(6)
+        assert page.evaluate('!offers.at(-1).hdr') and page.evaluate(key + '.hdr === false')
+        # Simulate the encoder still reporting HDR while the switch says Off.
+        page.evaluate('window.encoderHdr = true')
+        page.wait_for_function('document.querySelector("#panel .readings dd").textContent.endsWith("HDR")')
+        assert controls.locator('[value="off"]').get_attribute('aria-pressed') == 'true'
+        assert page.locator('#restoreSdr').is_visible()
+        controls.locator('[value="off"]').click()
+        reconnect(7)
+        assert page.evaluate('!offers.at(-1).hdr')
+        page.evaluate('window.encoderHdr = false')
+        page.wait_for_function('document.querySelector("#panel .readings dd").textContent.endsWith("SDR")')
+        assert page.locator('#restoreSdr').is_hidden()
+        controls.locator('[value="on"]').click()
+        reconnect(8)
+        page.locator('#panel summary').first.click()
+        page.locator('#restoreSdr').click()
+        reconnect(9)
+        assert page.evaluate("!offers.at(-1).hdr && offers.at(-1).codec === 'H264'")
+        assert page.evaluate(key + '.hdr === false')
+        page.reload()
+        reconnect(1)
+        assert page.evaluate("!offers[0].hdr && offers[0].codec === 'H264'")
+        click(page, '#qualityButton')
+        page.locator('#panel summary').first.click()
+        assert controls.locator('[value="on"]').is_disabled()
+        codec.select_option('auto')
+        reconnect(2)
+        controls.locator('[value="on"]').click()
+        reconnect(3)
+        click(page, '#fallbackH264Button')
+        reconnect(4)
+        assert page.evaluate("!offers.at(-1).hdr && offers.at(-1).codec === 'H264'")
+        assert page.evaluate(key + '.hdr === false')
+        assert not errors, errors
+        print('PASS: HDR recovery and H264 clear the saved HDR request across reloads')
+    finally:
+        context.close()
+
+
 def detail_geometry(browser):
     context, page, errors = open_viewer(browser, windowed=True)
     try:
@@ -620,6 +694,7 @@ if __name__ == '__main__':
             manual_bitrate_during_display_request(browser)
             new_session_details_ignore_old_stats(browser)
             shared_measurements_and_deadlines(browser)
+            hdr_recovery(browser)
             detail_geometry(browser)
             clarity_survives_manual_settings(browser)
             display_removed_with_stream_panel_open(browser)

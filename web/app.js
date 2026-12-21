@@ -170,7 +170,7 @@ function startViewer() {
   // retry scoped to this page and display, leaving the saved preset intact.
   const mobileRetries = new Map();
   function applyH264Retry() {
-    Object.assign(prefs, preset('saver'), { codec: 'H264' });
+    Object.assign(prefs, preset('saver'), { codec: 'H264', hdr: false });
     // A struggling Mobile decoder gets a bounded retry.
     if (mobileRetries.has(display.id)) prefs.resolution = 720;
   }
@@ -443,7 +443,8 @@ function startViewer() {
     syncCursorBaked();
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     Object.assign(prefs, quality);
-    prefs.hdr = Boolean(prefs.hdr);
+    // Older viewers could save HDR alongside an explicit SDR-only codec.
+    prefs.hdr = prefs.hdr === true && prefs.codec !== 'H264';
     // Migrate the original touch and trackpad preferences to the new gesture modes.
     prefs.touch = prefs.touch === 'touch' || prefs.touch === 'direct' ? 'direct' : 'mouse';
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
