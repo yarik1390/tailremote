@@ -246,6 +246,36 @@ def check_desktop_zoom(page):
     assert page.evaluate('offers.length === 1')
 
 
+def check_profile_menu(page, phone, selected):
+    profile = page.locator('#qualityProfile')
+    assert profile.input_value() == selected
+    options = profile.evaluate("""select => Array.from(select.options)
+        .filter(o => !o.hidden && getComputedStyle(o).display !== 'none')
+        .map(o => [o.value, o.matches(':disabled')])""")
+    choices = ['smart', 'smooth', 'saver', 'mobile' if phone else 'clarity']
+    expected = [[value, False] for value in choices]
+    if selected == 'custom':
+        expected.append(['custom', True])
+        assert profile.locator('option:checked').inner_text() == 'Custom'
+    assert sorted(options) == sorted(expected), options
+
+
+def check_saved_profile(page, phone, profile, width, height, bitrate):
+    page.evaluate("""profile => localStorage.setItem('tailremote.display.one',
+        JSON.stringify({profile}))""", profile)
+    page.reload()
+    page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
+    offer = page.evaluate('offers[0]')
+    assert (offer['maxWidth'], offer['maxHeight'], offer['maxBitrateMbps']) == (width, height, bitrate)
+    page.evaluate('document.querySelector("#qualityButton").click()')
+    check_profile_menu(page, phone, 'custom')
+    assert page.input_value('#qualityRate') == '60'
+    assert page.input_value('#qualityCap') == str(bitrate)
+    assert page.input_value('#qualitySize') == str(height)
+    assert page.input_value('#qualityAdapt') == 'on'
+    assert page.evaluate("JSON.parse(localStorage.getItem('tailremote.display.one')).profile") == profile
+
+
 def check(browser, phone):
     # Keep the desktop's 2880 x 1800 physical bounds at 150% scaling.
     viewport = dict(width=390, height=844) if phone else dict(width=1920, height=1200)
@@ -284,7 +314,7 @@ def check(browser, phone):
         else:
             check_desktop_zoom(page)
         page.evaluate('document.querySelector("#qualityButton").click()')
-        assert page.input_value('#qualityProfile') == expected
+        check_profile_menu(page, phone, expected)
         assert page.locator('#qualityCap option').last.get_attribute('value') == '100'
         assert page.evaluate('panelContent.scrollWidth <= panelContent.clientWidth + 1')
         if phone:
@@ -301,15 +331,15 @@ def check(browser, phone):
         page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 13')
         page.select_option('#qualityRate', '30')
         page.wait_for_function('changes.at(-1)?.fps === 30')
-        assert page.input_value('#qualityProfile') == 'custom'
+        check_profile_menu(page, phone, 'custom')
         assert page.evaluate('offers.length') == 1
-        page.select_option('#qualityProfile','office')
+        page.select_option('#qualitySize', '1080')
         page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
-        assert page.evaluate('offers[1].maxWidth === 1920 && offers[1].maxBitrateMbps === 16')
-        page.reload()
-        page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
-        assert page.evaluate('offers[0].maxBitrateMbps') == 16
-        page.evaluate('document.querySelector("#qualityButton").click()')
+        assert page.evaluate('offers[1].maxWidth === 1920 && offers[1].maxHeight === 1080 && '
+                             'offers[1].maxBitrateMbps === 13 && offers[1].fps === 30')
+        # Hidden presets retain their settings. Leave Office active for the impairment tests.
+        check_saved_profile(page, phone, 'balanced', 2560, 1440, 28)
+        check_saved_profile(page, phone, 'office', 1920, 1080, 16)
         if not phone:
             # Adaptation must update the toolbar even with the stream panel closed.
             page.evaluate('document.querySelector("#qualityButton").click()')
@@ -337,6 +367,7 @@ def check(browser, phone):
             assert page.evaluate('attempts.length===1 && offers.length===1')
             page.evaluate("window.refused = window.impaired = false")
         page.select_option('#qualityProfile','saver')
+        check_profile_menu(page, phone, 'saver')
         page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
         assert page.evaluate('offers[1].maxBitrateMbps === 3 && offers[1].fps === 30')
         if phone:
@@ -365,8 +396,11 @@ def check(browser, phone):
             page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
             assert page.evaluate('offers[0].maxWidth === 2560 && !offers[0].codec')
             page.evaluate('document.querySelector("#qualityButton").click()')
-            page.select_option('#qualityProfile', 'balanced')
-            page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 28')
+            before = page.evaluate('changes.length')
+            page.select_option('#qualityProfile', 'smart')
+            page.wait_for_function('i => changes.slice(i).some(c => c.maxBitrateMbps === 3)', arg=before)
+            page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 35')
+            assert page.evaluate('offers.length === 1')
             page.select_option('#qualityProfile', 'mobile')
             page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
             assert page.evaluate('offers[1].maxWidth === 2560 && offers[1].fps === 30 && !offers[1].codec')
@@ -379,7 +413,7 @@ def check(browser, phone):
             page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
             assert page.evaluate('offers[0].maxWidth === 1280 && offers[0].maxHeight === 720')
             page.evaluate('document.querySelector("#qualityButton").click()')
-            assert page.input_value('#qualityProfile') == 'custom'
+            check_profile_menu(page, phone, 'custom')
             assert page.input_value('#qualitySize') == '720'
         assert not errors, errors
         print(expected, 'PASS: video, live controls, bounds, profile persistence, saver')

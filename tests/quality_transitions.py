@@ -611,22 +611,27 @@ def detail_geometry(browser):
     try:
         assert page.evaluate('offers[0].maxWidth === 1920 && offers[0].maxHeight === 1080')
         click(page, '#qualityButton')
-        page.select_option('#qualityProfile', 'ultra')
+        page.select_option('#qualityProfile', 'clarity')
         page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
-        assert page.evaluate('offers[1].maxWidth === 1920 && offers[1].maxHeight === 1080 && offers[1].fps === 60')
-        page.select_option('#qualitySize', 'detail')
+        assert page.evaluate('offers[1].maxWidth === 2560 && offers[1].maxHeight === 1440 && offers[1].fps === 30')
+        assert page.input_value('#qualitySize') == 'detail'
+        page.select_option('#qualitySize', '1080')
         page.wait_for_function('offers.length === 3 && hostPeer.connectionState === "connected"')
-        assert page.evaluate('offers[2].maxWidth === 2560 && offers[2].maxHeight === 1440 && offers[2].fps === 60')
+        assert page.evaluate('offers[2].maxWidth === 1920 && offers[2].maxHeight === 1080')
+        page.select_option('#qualityRate', '60')
+        page.select_option('#qualitySize', 'detail')
+        page.wait_for_function('offers.length === 4 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[3].maxWidth === 2560 && offers[3].maxHeight === 1440 && offers[3].fps === 60')
         page.wait_for_function('qualityReport.textContent.includes("Host 2560×1440") && '
                                'qualityReport.textContent.includes("Painted 1728×972")')
         assert page.input_value('#qualitySize') == 'detail'
         page.set_viewport_size(dict(width=1280, height=720))
         page.select_option('#qualityCap', '28')
         page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 28')
-        assert page.evaluate('offers.length === 3')
+        assert page.evaluate('offers.length === 4')
         page.select_option('#qualitySize', '1080')
-        page.wait_for_function('offers.length === 4 && hostPeer.connectionState === "connected"')
-        assert page.evaluate('offers[3].maxWidth === 1920 && offers[3].maxHeight === 1080')
+        page.wait_for_function('offers.length === 5 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[4].maxWidth === 1920 && offers[4].maxHeight === 1080')
         assert not errors, errors
         print('PASS: physical Fit, Auto detail, stable live edits and manual size cap')
     finally:

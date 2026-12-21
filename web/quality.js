@@ -4,15 +4,15 @@ import { resolveOfferMaxSize } from './display-mode.js';
 // controls the actual encoder target and packet pacing below those ceilings.
 export const rates = [30, 60, 90, 120];
 export const profiles = {
-  smart:   ['Smart Quality',  90, 35, 1440, true],
+  smart:   ['Automatic',      90, 35, 1440, true],
   mobile:  ['Mobile',         30,  5, 1440, true],
   office:  ['Office',         60, 16, 1080, true],
   balanced:['Balanced',       60, 28, 1440, true],
-  smooth:  ['Ultra Smooth',  120, 18, 1440, true],
+  smooth:  ['Smooth',        120, 18, 1440, true],
   ultra:   ['Ultra Quality',  60, 70, 2160, true],
   lan:     ['LAN Extreme',   120,100, 2160, false],
   latency: ['Low Latency',   120, 24, 1080, true],
-  clarity: ['Desktop Clarity',30, 35,    0, true],
+  clarity: ['Text',           30, 35,    0, true],
   auto:    ['Maxxing',       120, null,  0, false],
   saver:   ['Data Saver',     30,  3,    0, false],
   custom:  ['Custom',         60, 25, 1080, false],
@@ -32,7 +32,7 @@ export function preset(profile, host) {
   const [, fpsLimit, bitrate, resolution, adaptive] = profiles[profile];
   return { profile, fpsLimit, bitrate: bitrate === null ? null : Math.min(bitrate, bitrateCeiling(host)),
     resolution, adaptive, keepResolution: profile === 'clarity', dataSaver: profile === 'saver',
-    sourceDetail: false };
+    sourceDetail: profile === 'clarity' };
 }
 
 export function restoreQuality(saved, phone, host) {
@@ -44,9 +44,13 @@ export function restoreQuality(saved, phone, host) {
     if ([0, 720, 1080, 1440, 2160].includes(saved.resolution)) settings.resolution = saved.resolution;
     settings.adaptive = saved.adaptive === true;
     settings.keepResolution = saved.keepResolution === true;
-    settings.sourceDetail = saved.sourceDetail === true && settings.resolution === 2160;
+    settings.sourceDetail = saved.sourceDetail === true && (settings.resolution === 0 || settings.resolution === 2160);
     return settings;
   }
+  // Only an explicit Text selection opts an older Clarity viewer into
+  // the extra pixels. Preserve its original viewer bound across reloads.
+  if (saved.profile === 'clarity' && saved.sourceDetail !== true)
+    return { ...preset('clarity'), sourceDetail: false };
   if (Object.hasOwn(profiles, saved.profile)) return preset(saved.profile, host);
   if (saved.dataSaver === true || (saved.dataSaver == null &&
       (['1', '6'].includes(String(saved.maxBitrate)) || saved.fps <= 30))) return preset('saver');

@@ -10,7 +10,7 @@ test('Auto detail avoids two reductions only for bounded desktop sources', () =>
   const full = { ...win, innerHeight:720 };
   const detail = {maxWidth:2560,maxHeight:1440};
   for (const profile of ['ultra','clarity']) {
-    assert.equal(preset(profile).sourceDetail,false);
+    assert.equal(preset(profile).sourceDetail,profile === 'clarity');
     const prefs = {...preset(profile),profile:'custom',sourceDetail:true,resolution:2160};
     const check = (d, p, w) => detailBounds(screen, d, p, w);
     assert.deepEqual(check(host,prefs,win), detail);
@@ -27,6 +27,13 @@ test('Auto detail avoids two reductions only for bounded desktop sources', () =>
   }
   for (const name of ['smart','smooth','office','mobile','saver','custom'])
     assert.equal(detailBounds(screen,host,preset(name),win),screen);
+  const text = preset('clarity');
+  for (const p of [text, restoreQuality(text, false), restoreQuality({...text, profile:'custom', bitrate:19}, false)]) {
+    assert.deepEqual(detailBounds(screen,host,p,win),detail);
+    assert.equal(detailBounds(screen,host,p,full),screen);
+  }
+  for (const saved of [{profile:'clarity'}, {...text,sourceDetail:false}])
+    assert.equal(detailBounds(screen,host,restoreQuality(saved,false),win),screen);
   assert.deepEqual(detailBounds({maxWidth:1080,maxHeight:1920},
     {pixelWidth:1440,pixelHeight:2560},{...preset('custom'),sourceDetail:true,resolution:2160},
     {innerWidth:972,innerHeight:1920}),

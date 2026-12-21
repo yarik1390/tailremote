@@ -16,10 +16,16 @@ The allowlist is an extra device restriction. An approved peer can control the d
 
 For a portable host, use **Quit** from the tray to stop access. With Remote Unlock installed, closing the panel or quitting the tray leaves the service running. Use Windows Services to stop **TailRemote Remote Unlock Service** before editing its viewer list. Restart the service when ready to share again. Check Tailscale Serve status afterwards. If a mapping created by this host remains, remove just its 7443 mapping when retiring the app. No other Serve configuration needs to be removed.
 
+## Viewer changes since Preview 12
+
+- Open **Stream** from the FPS button. Pick one of four modes or edit the limits directly. **Custom** indicates manual or previously saved settings.
+- On desktop, **Text** combines Keep resolution with Auto detail. In a suitable window it asks for the original desktop pixels so the browser only needs to shrink the picture once. Check **Live** and **Painted**. Select **Resolution → Viewer limit** to reduce bandwidth.
+- **Stats HUD** shows performance counters. **Advanced & diagnostics → HDR** changes the video signal. Check Host Encoder for HDR or SDR when the host reports it. If the picture looks dark, **Restore SDR** requests a fresh connection using H.264 when available.
+
 ## What changed in Preview 12
 
 - **Check image size in Stream.** Host is the source desktop in physical pixels. Requested max is the size limit sent by the viewer. Live shows the decoded video size and frame rate. Painted is the estimated physical size of the video after zoom, excluding letterboxing. Compare Fit and 1:1 under Display → Scale. Matching the decoded pixels cannot restore detail already lost at the host.
-- **For a windowed desktop viewer**, try Ultra Quality or Desktop Clarity, then choose **Stream → Resolution → Auto detail**. This saves Custom settings for this display and may briefly reconnect. It can use more data and decoder power. Choose Viewer limit to undo it. Existing profiles keep their original resolution and bandwidth limits.
+- **Stream → Resolution → Auto detail** saves Custom settings for this display and may briefly reconnect. It can use more data and decoder power. Choose Viewer limit to undo it.
 - Auto detail can request the original image up to 2560×1440 (or portrait equivalent) when the screen fits at least 75% of each source dimension and the Fit window would reduce it a second time while retaining at least 60% of the original size. It also works when connecting in 1:1 mode. It respects decoder limits and browser data saving, and skips the extra request above 60 fps. Resizing a window alone does not reconnect. Touch viewers retain their zoom and size controls.
 - The Windows SDR video shader gently increases local contrast when resizing to 66–95% on both axes. It leaves native pixels, chroma and HDR10 output alone. Software capture and some drivers can use a different conversion path.
 - After movement stops, Windows schedules refinement frames closer to their intended deadlines. It defers optional repeats if video packets are backed up. No extra frames were added to the six-frame refinement schedule.
@@ -95,25 +101,21 @@ For a portable host, use **Quit** from the tray to stop access. With Remote Unlo
 
 | Profile | Suggested use | Maximum image | FPS limit | Windows Mbps limit |
 | --- | --- | --- | ---: | ---: |
-| Smart Quality | Default desktop and tablet | 1440p | 90 | 35 |
-| Mobile | Default phone, pinch to read text | 1440p | 30 | 5 |
-| Office | Work over Wi-Fi or WAN | 1080p | 60 | 16 |
-| Balanced | General use | 1440p | 60 | 28 |
-| Ultra Smooth | Motion and scrolling | 1440p | 120 | 18 |
-| Ultra Quality | Detailed images | 2160p | 60 | 70 |
-| LAN Extreme | Fast local links | 2160p | 120 | 100 |
-| Low Latency | Interactive work | 1080p | 120 | 24 |
-| Desktop Clarity | Code and text | Viewer limit | 30 | 35 |
-| Maxxing | Original automatic rate | Viewer limit | 120 | Host default |
+| Automatic | Default desktop and tablet | 1440p | 90 | 35 |
+| Text | Desktop only, reading and code | Viewer limit with Auto detail | 30 | 35 |
+| Mobile | Touch only, default on phones | 1440p | 30 | 5 |
+| Smooth | Motion and scrolling | 1440p | 120 | 18 |
 | Data Saver | Metered connection | Viewer limit | 30 | 3 |
 
-Limits are requests. The display, browser, codec, GPU and congestion control determine delivery. Profiles do not resize the physical monitor. A change to the requested image bounds renegotiates video and can briefly interrupt the stream. Frame and bitrate changes normally apply live. Edits create a Custom profile saved in this browser per display. Existing Maxxing and Data Saver choices are retained. The toolbar indicates the configured frame limit, while the stats overlay shows measured FPS.
+Limits are requests. The display, browser, codec, GPU and congestion control determine delivery. Profiles do not resize the physical monitor. A change to the requested image bounds renegotiates video and can briefly interrupt the stream. Frame and bitrate changes normally apply live. The toolbar indicates the configured frame limit, while the stats overlay shows measured FPS.
 
-Smart Quality, Desktop Clarity and Mobile start at up to 3 Mbps. Ultra Smooth starts at up to 6 Mbps. Two consecutive healthy samples of active video can lift the starting limit to 35 Mbps for Smart Quality and Desktop Clarity, 18 Mbps for Ultra Smooth or 5 Mbps for Mobile. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
+Manual edits are saved in this browser per display. Older profiles missing from the menu retain their behavior and appear as Custom. Select Text explicitly to upgrade an old Desktop Clarity setting. Choosing another mode replaces the previous settings for that display.
+
+Automatic, Text and Mobile start at up to 3 Mbps. Smooth starts at up to 6 Mbps. Two consecutive healthy samples of active video can lift the starting limit to the figures above. The Stream panel shows measured video and current limits below your saved choices. The sender still decides how much of that bandwidth to use.
 
 With adaptation on, two consecutive samples of high loss, high jitter, extra delay accompanied by loss or jitter, or playback stalls cap the stream at 3 Mbps and 60 FPS. Four more consecutive samples with stalls or sustained congestion lower those limits to 2 Mbps and 30 FPS. Moderate loss on a longer, stable route can retain 60 FPS.
 
-The viewer can go directly to 2 Mbps and 30 FPS after two consecutive samples with at least 80 packets, at least 12% loss and either a stall or at least 15 ms of jitter. Eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Desktop Clarity and Custom with Keep resolution skip that final size change. These limits never increase a lower user setting.
+The viewer can go directly to 2 Mbps and 30 FPS after two consecutive samples with at least 80 packets, at least 12% loss and either a stall or at least 15 ms of jitter. Eight additional consecutive samples with stalls can reduce Windows capture width and height to 75%. Text and Custom with Keep resolution skip that final size change. These limits never increase a lower user setting.
 
 Eight consecutive healthy samples of active video restore one step. A lossless connection with low jitter and at most 25 ms round-trip time can recover a step in four samples. Five quiet samples at a steady higher round-trip time let the viewer learn a new baseline after a network change. If the viewer was at the 30 FPS step, that confirmation restores up to 60 FPS and 3 Mbps. Further recovery requires another healthy run. The viewer samples about once per second and ignores sparse traffic.
 
@@ -145,7 +147,7 @@ Resolve conflicts or use `git merge --abort`. Review the Windows viewer restrict
 
 The shared browser code targets Windows, macOS and Linux hosts. Only this Windows build advertises live capture scaling and up to 100 Mbps. Other hosts retain a 50 Mbps ceiling. Windows access changes apply only to this fork's Windows host. The viewer still negotiates H.264 or HEVC with 4:2:0 color. AV1 and 4:4:4 are outside this preview. New controls have English labels.
 
-Compare two profiles on the same display and network using a minute of scrolling, then a minute of video. Check text edges, dropped frames, RTT, bitrate and decode time. If the view stutters, try Office before raising bitrate. For blurry static text, try Desktop Clarity and verify the actual frame size. Local loopback tests cannot predict performance on a real tailnet.
+Compare two profiles on the same display and network using a minute of scrolling, then a minute of video. Check text edges, dropped frames, RTT, bitrate and decode time. If the view stutters, try Automatic before raising bitrate. For blurry static text, try Text and verify the actual frame size. Local loopback tests cannot predict performance on a real tailnet.
 
 ## Build and test
 

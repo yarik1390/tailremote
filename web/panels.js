@@ -688,9 +688,14 @@ export function installPanels({
       input.id = key;
       return input;
     }
+    const choices = touchViewer ? ['mobile', 'smart', 'smooth', 'saver'] : ['smart', 'clarity', 'smooth', 'saver'];
     const profile = field('qualityProfile', t('panel.streamMode'),
-      Object.entries(profiles).map(([id, [title]]) => [id, id === 'auto' ? t('panel.auto')
-        : id === 'saver' ? t('panel.dataSaver') : title]), (id) => applyQuality(preset(id, getHost())));
+      choices.map(id => [id, id === 'saver' ? t('panel.dataSaver') : profiles[id][0]]),
+      id => applyQuality(preset(id, getHost())));
+    // Custom describes the displayed settings. Selecting a factory Custom
+    // preset used to overwrite the user's own limits.
+    const customLabel = new Option(profiles.custom[0], 'custom');
+    customLabel.disabled = true;
     const rate = field('qualityRate', 'Requested FPS', rates.map(n => [n, n + ' fps']),
       v => custom({ fpsLimit: Number(v) }));
     const cap = field('qualityCap', 'Bitrate limit',
@@ -740,7 +745,10 @@ export function installPanels({
     report.append(live, geometry, limits, reason, retry);
     content.append(report);
     syncQualityUi = () => {
-      profile.value = prefs.profile;
+      const named = choices.includes(prefs.profile) && (prefs.profile !== 'clarity' || prefs.sourceDetail);
+      if (named) customLabel.remove();
+      else if (!customLabel.parentNode) profile.add(customLabel);
+      profile.value = named ? prefs.profile : 'custom';
       rate.value = prefs.fpsLimit;
       cap.value = prefs.bitrate ?? '';
       size.value = !touchViewer && prefs.sourceDetail ? 'detail' : prefs.resolution;
