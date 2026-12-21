@@ -15,6 +15,43 @@ export function formatBitrate(mbps) {
   return mbps < 1 ? Math.round(mbps * 1000) + ' kbps' : mbps.toFixed(1) + ' Mbps';
 }
 
+export function imageGeometry(display, session, inbound, video, zoom, dpr) {
+  const valid = (w, h) => Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0;
+  const size = (w, h) => valid(w, h) ? `${w}×${h}` : '—';
+  const { pixelWidth, pixelHeight } = display ?? {};
+  const bounds = session?.offerMaxSize;
+  const requested = bounds ? size(bounds.maxWidth, bounds.maxHeight) : session ? 'none' : '—';
+  const host = `Host ${size(pixelWidth, pixelHeight)} px · Requested max ${requested}`;
+  // A reconnect can leave the previous stream's last picture on screen.
+  const current = inbound && session?.videoStream && video?.srcObject === session.videoStream &&
+    valid(video.videoWidth, video.videoHeight);
+  const measured = valid(inbound?.frameWidth, inbound?.frameHeight);
+  const w = measured ? inbound.frameWidth : current && video.videoWidth;
+  const h = measured ? inbound.frameHeight : current && video.videoHeight;
+  if (!valid(w, h)) return { decoded: '', text: host };
+
+  // zoom.frame excludes letterboxing and includes pan/zoom, in CSS pixels.
+  const frame = current && zoom.frame;
+  const pw = Math.round(frame?.width * dpr);
+  const ph = Math.round(frame?.height * dpr);
+  let painted = 'Painted ' + size(pw, ph);
+  let hint = '';
+  if (valid(pw, ph)) {
+    const fit = zoom.viewMode === 'fit' || zoom.selectedPixelRatio === 0;
+    const exact = pw === w && ph === h;
+    const percent = Number((100 * pw / w).toFixed(1));
+    painted += ' px · ' + (fit ? t('panel.fit') + ' ' : '') + (exact ? '1:1' : percent + '%');
+    if (!exact && zoom.viewMode !== 'actual' && (zoom.canSetPixelRatio?.(1) ?? true)) {
+      hint = `Try ${t('toolbar.display')} → ${t('panel.actual')} to compare.`;
+    } else if (!exact) {
+      hint = fit ? 'Try a higher stream resolution.' : 'Try Fit or adjust viewer zoom.';
+    }
+  }
+  if (!hint && valid(pixelWidth, pixelHeight) && (w < pixelWidth || h < pixelHeight))
+    hint = 'Below host size. Check Resolution and Adapt quality.';
+  return { decoded: size(w, h) + ' decoded', text: [host, painted, hint].filter(Boolean).join('\n') };
+}
+
 function formatDisplayMeta(d) {
   const scaleText = Number((d.pixelWidth / d.width).toFixed(2)) + '×';
   return `${d.width} × ${d.height} · ${scaleText}`;
@@ -615,8 +652,12 @@ export function installPanels({
     const prefs = getPrefs();
     if (!prefs) return;
     const session = getCurrent();
+    // A window resize alone must not turn a live bitrate edit into a reconnect.
+    const geometryChanged = next.sourceDetail !== prefs.sourceDetail ||
+      next.dataSaver !== prefs.dataSaver || (next.sourceDetail && (next.fpsLimit > 60) !== (prefs.fpsLimit > 60));
     const renegotiate = next.resolution !== prefs.resolution || needsMobileOffer(prefs, next) ||
-      (session && !sameOfferMaxSize(session.offerMaxSize, offerBounds(touchViewer, getDisplay(), next)));
+      (geometryChanged && session && !sameOfferMaxSize(session.offerMaxSize,
+        offerBounds(touchViewer, getDisplay(), { ...prefs, ...next })));
     Object.assign(prefs, next);
     resetQuality(getCurrent(), prefs);
     prefs.fps = lastMode.fps;
@@ -636,7 +677,8 @@ export function installPanels({
     let prefs = getPrefs();
     const custom = (change) => applyQuality({
       ...preset('custom'), bitrate: prefs.bitrate ?? 50, resolution: prefs.resolution,
-      adaptive: prefs.adaptive, keepResolution: prefs.keepResolution, fpsLimit: prefs.fpsLimit, ...change,
+      adaptive: prefs.adaptive, keepResolution: prefs.keepResolution, fpsLimit: prefs.fpsLimit,
+      sourceDetail: prefs.sourceDetail, ...change,
     });
     function field(key, label, options, onChange) {
       const row = selectField(content, label, options, '', onChange);
@@ -654,15 +696,27 @@ export function installPanels({
     const automatic = new Option(t('panel.automatic'), '');
     automatic.disabled = true;
     cap.add(automatic, 0);
-    const size = field('qualitySize', 'Resolution', [[0, 'Viewer limit'],
-      ...[720, 1080, 1440, 2160].map(n => [n, n + 'p'])], v => custom({ resolution: Number(v) }));
+    const size = field('qualitySize', 'Resolution', [
+      ...(touchViewer ? [] : [['detail', 'Auto detail']]),
+      [0, 'Viewer limit'], ...[720, 1080, 1440, 2160].map(n => [n, n + 'p'])],
+      v => custom({ resolution: v === 'detail' ? 2160 : Number(v), sourceDetail: v === 'detail' }));
     const adaptation = [['on', t('panel.on')], ['off', t('panel.off')]];
     if (getHost()?.adaptiveScale) adaptation.splice(1, 0, ['keep', 'Keep resolution']);
     const adaptive = field('qualityAdapt', 'Adapt quality', adaptation,
       v => custom({ adaptive: v !== 'off', keepResolution: v === 'keep' }));
+    const detailNote = el('p', '', 'sub');
+    content.append(detailNote);
     const report = el('p', '', 'sub');
     report.id = 'qualityReport';
     const live = el('strong', 'Waiting for media…');
+    const geometry = el('span');
+    geometry.style.display = 'block';
+    geometry.style.whiteSpace = 'pre-line';
+    function showGeometry(session, inbound) {
+      const { decoded, text } = imageGeometry(getDisplay(), session, inbound, $('screen'), zoom, window.devicePixelRatio || 1);
+      if (geometry.textContent !== text) geometry.textContent = text;
+      return decoded;
+    }
     const limits = el('span');
     const reason = el('span');
     reason.id = 'qualityReason';
@@ -681,13 +735,17 @@ export function installPanels({
         retry.disabled = false;
       }
     };
-    report.append(live, limits, reason, retry);
+    report.append(live, geometry, limits, reason, retry);
     content.append(report);
     syncQualityUi = () => {
       profile.value = prefs.profile;
       rate.value = prefs.fpsLimit;
       cap.value = prefs.bitrate ?? '';
-      size.value = prefs.resolution;
+      size.value = !touchViewer && prefs.sourceDetail ? 'detail' : prefs.resolution;
+      detailNote.hidden = touchViewer || !prefs.sourceDetail;
+      if (!detailNote.hidden) detailNote.textContent = prefs.fpsLimit > 60
+        ? 'Auto detail needs a frame limit of 60 fps or less.'
+        : 'May use more data to avoid scaling twice. Choose Viewer limit to undo.';
       adaptive.value = !prefs.adaptive ? 'off' : prefs.keepResolution && getHost()?.adaptiveScale ? 'keep' : 'on';
       const current = activeMode();
       const mode = current ?? { ...streamMode(prefs), maxBitrateMbps: initialBudget(prefs) };
@@ -869,7 +927,7 @@ export function installPanels({
     }
     function readReceiver(inbound, codecStats, pair, fps, mbps, stalled) {
       const measured = join(
-        inbound.frameWidth && inbound.frameHeight && inbound.frameWidth + '×' + inbound.frameHeight,
+        showGeometry(previousSession, stalled ? null : inbound),
         fps !== null && fps + ' fps',
         formatBitrate(mbps),
       );
@@ -922,6 +980,7 @@ export function installPanels({
         previousReceiver = null;
         lastRttText = lastMbpsText = '';
         receiver.textContent = live.textContent = 'Waiting for media…';
+        showGeometry(previousSession);
         if (prefs.codec === 'auto') codecSelect.options[0].text = t('panel.automatic');
         renderNetwork();
       },
@@ -937,6 +996,7 @@ export function installPanels({
     };
     const stopStats = subscribeRtcStats?.(onStats);
     const current = getCurrent();
+    showGeometry(current);
     const cached = current && getLatestRtcStats?.(current, true);
     if (cached) onStats(current, cached.report, null, cached.media);
     disposeStream = () => {

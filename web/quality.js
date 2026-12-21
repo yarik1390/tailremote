@@ -31,7 +31,8 @@ export function bitrateCeiling(host) {
 export function preset(profile, host) {
   const [, fpsLimit, bitrate, resolution, adaptive] = profiles[profile];
   return { profile, fpsLimit, bitrate: bitrate === null ? null : Math.min(bitrate, bitrateCeiling(host)),
-    resolution, adaptive, keepResolution: profile === 'clarity', dataSaver: profile === 'saver' };
+    resolution, adaptive, keepResolution: profile === 'clarity', dataSaver: profile === 'saver',
+    sourceDetail: false };
 }
 
 export function restoreQuality(saved, phone, host) {
@@ -43,6 +44,7 @@ export function restoreQuality(saved, phone, host) {
     if ([0, 720, 1080, 1440, 2160].includes(saved.resolution)) settings.resolution = saved.resolution;
     settings.adaptive = saved.adaptive === true;
     settings.keepResolution = saved.keepResolution === true;
+    settings.sourceDetail = saved.sourceDetail === true && settings.resolution === 2160;
     return settings;
   }
   if (Object.hasOwn(profiles, saved.profile)) return preset(saved.profile, host);
@@ -96,12 +98,27 @@ export function captureBounds(display, resolution, touch, screenWidth, screenHei
   return Number.isFinite(w) ? { maxWidth: w, maxHeight: h } : {};
 }
 
-// Use the same effective bounds when probing decoders and reusing a session.
+// A 1440p desktop on a 1080p screen can be resampled twice when browser
+// chrome takes up part of the screen. Only raise the bound when the original
+// fits the detail budget. Never resize the host or renegotiate on window resize.
+export function detailBounds(bounds, display, prefs, win) {
+  if (!bounds || !win || !prefs.sourceDetail || prefs.fpsLimit > 60 ||
+      win.navigator?.connection?.saveData) return bounds;
+  const { pixelWidth: w, pixelHeight: h } = display;
+  if (!(w > 0 && h > 0) || w % 2 || h % 2 || Math.max(w, h) > 2560 || Math.min(w, h) > 1440) return bounds;
+  const ratio = Math.min(bounds.maxWidth / w, bounds.maxHeight / h);
+  if (ratio >= 1 || ratio < 0.75) return bounds;
+  const fit = Math.min(win.innerWidth / w, win.innerHeight / h) * (win.devicePixelRatio || 1);
+  if (prefs.view !== 'actual' && !(fit >= 0.60 && fit < ratio - 0.01)) return bounds;
+  return { maxWidth: w, maxHeight: h };
+}
+
 export function offerBounds(touchViewer, display, prefs) {
   const size = resolveOfferMaxSize(touchViewer, display, prefs.dataSaver);
-  if (!prefs.resolution) return size;
   // Viewer dimensions are already in physical pixels and oriented for touch.
-  return captureBounds(display, prefs.resolution, false, size?.maxWidth, size?.maxHeight, 1);
+  const bounds = prefs.resolution
+    ? captureBounds(display, prefs.resolution, false, size?.maxWidth, size?.maxHeight, 1) : size;
+  return touchViewer ? bounds : detailBounds(bounds, display, prefs, globalThis.window);
 }
 
 // One sample per visible second. Ignore sparse/idle desktop samples. A stable

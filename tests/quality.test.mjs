@@ -1,6 +1,37 @@
 import { test } from 'node:test';
+import { detailBounds } from '../web/quality.js';
 import assert from 'node:assert/strict';
 import { captureBounds, offerBounds, initialBudget, needsMobileOffer, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
+
+test('Auto detail avoids two reductions only for bounded desktop sources', () => {
+  const screen = {maxWidth:1920, maxHeight:1080};
+  const host = {pixelWidth:2560, pixelHeight:1440};
+  const win = {innerWidth:1280, innerHeight:648, devicePixelRatio:1.5};
+  const full = { ...win, innerHeight:720 };
+  const detail = {maxWidth:2560,maxHeight:1440};
+  for (const profile of ['ultra','clarity']) {
+    assert.equal(preset(profile).sourceDetail,false);
+    const prefs = {...preset(profile),profile:'custom',sourceDetail:true,resolution:2160};
+    const check = (d, p, w) => detailBounds(screen, d, p, w);
+    assert.deepEqual(check(host,prefs,win), detail);
+    assert.equal(check(host,prefs,full), screen);
+    assert.deepEqual(check(host,{...prefs,view:'actual'},full), detail);
+    assert.equal(check(host,prefs,{...win,innerHeight:380}), screen);
+    assert.equal(check(host,prefs,{...win,navigator:{connection:{saveData:true}}}), screen);
+    assert.equal(check(host,{...prefs,fpsLimit:90},win), screen);
+    assert.equal(check({pixelWidth:3840,pixelHeight:2160},prefs,win), screen);
+    assert.equal(check({pixelWidth:1920,pixelHeight:1080},prefs,win), screen);
+    const custom = restoreQuality({...prefs,profile:'custom',bitrate:23},false);
+    assert.deepEqual(check(host,custom,win),detail);
+    assert.equal(restoreQuality({...custom,resolution:720},false).sourceDetail,false);
+  }
+  for (const name of ['smart','smooth','office','mobile','saver','custom'])
+    assert.equal(detailBounds(screen,host,preset(name),win),screen);
+  assert.deepEqual(detailBounds({maxWidth:1080,maxHeight:1920},
+    {pixelWidth:1440,pixelHeight:2560},{...preset('custom'),sourceDetail:true,resolution:2160},
+    {innerWidth:972,innerHeight:1920}),
+    {maxWidth:1440,maxHeight:2560});
+});
 
 test('Ultra Smooth limits traffic at 120 fps without changing custom or LAN budgets', () => {
   const smooth = restoreQuality({profile:'smooth', bitrate:45}, false);

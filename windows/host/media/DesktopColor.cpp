@@ -52,13 +52,35 @@ float peak=max(rgb.r,max(rgb.g,rgb.b));
 if(peak>1.0)rgb/=peak;
 return linearToSrgb(rgb);
 }
+float luma709(float3 color){
+return dot(color,float3(0.2126,0.7152,0.0722));
+}
+float sampleY(float2 uv){
+return luma709(toSrgb(srcTex.SampleLevel(srcSampler,uv,0).rgb));
+}
 float psY(VSOut i):SV_Target{
 uint texW,texH;
 srcTex.GetDimensions(texW,texH);
-float3 rgb;
-if(texW==uint(dstWidth)&&texH==uint(dstHeight)){rgb=toSrgb(srcTex.Load(int3(int2(i.pos.xy),0)).rgb);}
-else{float2 uv=i.pos.xy/float2(dstWidth,dstHeight);rgb=toSrgb(srcTex.SampleLevel(srcSampler,uv,0).rgb);}
-return saturate((16.0+219.0*dot(rgb,float3(0.2126,0.7152,0.0722)))/255.0);
+float y;
+[branch] if(texW==uint(dstWidth)&&texH==uint(dstHeight)){
+    y=luma709(toSrgb(srcTex.Load(int3(int2(i.pos.xy),0)).rgb));
+}else{
+    float2 dst=float2(dstWidth,dstHeight);
+    float2 uv=i.pos.xy/dst;
+    y=sampleY(uv);
+    // Restore some stroke contrast at moderate reductions. Keep the correction
+    // inside the local range and below six studio-range luma codes.
+    float2 scale=dst/float2(texW,texH);
+    [branch] if(all(scale>=0.66)&&all(scale<=0.95)&&mode!=2u){
+        float2 stepUV=1.0/dst;
+        float a=sampleY(uv-float2(stepUV.x,0)), b=sampleY(uv+float2(stepUV.x,0));
+        float c=sampleY(uv-float2(0,stepUV.y)), d=sampleY(uv+float2(0,stepUV.y));
+        float lo=min(min(a,b),min(c,d)), hi=max(max(a,b),max(c,d));
+        float delta=0.20*(y-0.25*(a+b+c+d));
+        y=clamp(y+clamp(delta,-6.0/219.0,6.0/219.0),min(y,lo),max(y,hi));
+    }
+}
+return saturate((16.0+219.0*y)/255.0);
 }
 float2 psUV(VSOut i):SV_Target{
 uint texW,texH;

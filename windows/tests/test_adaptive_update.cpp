@@ -46,6 +46,14 @@ int main() {
     const auto installed = selectRelease(feed, latest.info.version, true);
     CHECK(installed.ok && installed.info.isSetup && installed.info.filename == "TailRemote-Adaptive-2.4.0.11-win64-Setup.exe");
     CHECK(!selectRelease(feed, portable.info.version, false).updateAvailable);
+    const std::string v12 = "2.4.0.12";
+    const auto with12 = feed.substr(0, feed.size()-1) + "," + release(v12, asset(v12) + "," + asset(v12, true)) + "]";
+    for (bool service : {false, true}) {
+        const auto update = selectRelease(with12, portable.info.version, service);
+        CHECK(update.ok && update.updateAvailable && update.info.isSetup == service);
+        CHECK(update.info.version == "2.4.0-adaptive.12");
+        CHECK(!selectRelease(with12, update.info.version, service).updateAvailable);
+    }
     CHECK(!check(preview + "," + preview).ok);
     CHECK(!check(list + "," + release(next, "")).ok);
     CHECK(!check(release(next, asset(next, true))).ok);

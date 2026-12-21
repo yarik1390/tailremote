@@ -125,8 +125,11 @@ window.fetch = async (input, init = {}) => {
 """
 
 
-def open_viewer(browser, legacy=False, phone=False):
+def open_viewer(browser, legacy=False, phone=False, windowed=False):
     options = dict(viewport=dict(width=1440, height=900))
+    if windowed:
+        options = dict(viewport=dict(width=1152, height=648), screen=dict(width=1280, height=720),
+                       device_scale_factor=1.5)
     if phone:
         options = dict(viewport=dict(width=390, height=844), has_touch=True, is_mobile=True, device_scale_factor=2)
     context = browser.new_context(**options)
@@ -149,7 +152,8 @@ def open_viewer(browser, legacy=False, phone=False):
         request.fulfill(path=path, **options)
 
     context.route('**/*', route)
-    page.add_init_script(FIXTURE + '\n' + TRANSITIONS + ('\nwindow.legacy = true;' if legacy else ''))
+    fixture = FIXTURE.replace('3840', '2560').replace('2160', '1440') if windowed else FIXTURE
+    page.add_init_script(fixture + '\n' + TRANSITIONS + ('\nwindow.legacy = true;' if legacy else ''))
     page.goto('https://viewer.test/display/two' if phone else 'https://viewer.test/')
     page.wait_for_function('document.querySelector("#screen").videoWidth > 0')
     return context, page, errors
@@ -528,6 +532,33 @@ def display_removed_with_stream_panel_open(browser):
         context.close()
 
 
+def detail_geometry(browser):
+    context, page, errors = open_viewer(browser, windowed=True)
+    try:
+        assert page.evaluate('offers[0].maxWidth === 1920 && offers[0].maxHeight === 1080')
+        click(page, '#qualityButton')
+        page.select_option('#qualityProfile', 'ultra')
+        page.wait_for_function('offers.length === 2 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[1].maxWidth === 1920 && offers[1].maxHeight === 1080 && offers[1].fps === 60')
+        page.select_option('#qualitySize', 'detail')
+        page.wait_for_function('offers.length === 3 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[2].maxWidth === 2560 && offers[2].maxHeight === 1440 && offers[2].fps === 60')
+        page.wait_for_function('qualityReport.textContent.includes("Host 2560×1440") && '
+                               'qualityReport.textContent.includes("Painted 1728×972")')
+        assert page.input_value('#qualitySize') == 'detail'
+        page.set_viewport_size(dict(width=1280, height=720))
+        page.select_option('#qualityCap', '28')
+        page.wait_for_function('changes.at(-1)?.maxBitrateMbps === 28')
+        assert page.evaluate('offers.length === 3')
+        page.select_option('#qualitySize', '1080')
+        page.wait_for_function('offers.length === 4 && hostPeer.connectionState === "connected"')
+        assert page.evaluate('offers[3].maxWidth === 1920 && offers[3].maxHeight === 1080')
+        assert not errors, errors
+        print('PASS: physical Fit, Auto detail, stable live edits and manual size cap')
+    finally:
+        context.close()
+
+
 def clarity_survives_manual_settings(browser):
     context, page, errors = open_viewer(browser)
     try:
@@ -589,6 +620,7 @@ if __name__ == '__main__':
             manual_bitrate_during_display_request(browser)
             new_session_details_ignore_old_stats(browser)
             shared_measurements_and_deadlines(browser)
+            detail_geometry(browser)
             clarity_survives_manual_settings(browser)
             display_removed_with_stream_panel_open(browser)
             late_stream_update(browser)

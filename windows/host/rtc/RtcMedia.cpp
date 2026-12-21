@@ -1,4 +1,5 @@
 #include "RtcMedia.h"
+#include "StillFramePolicy.h"
 #include "../media/CapturePolicy.h"
 #include "../media/DesktopSync.h"
 #include <roapi.h>
@@ -273,14 +274,6 @@ VideoPipeline::VideoPipeline(Display display,
                     double pacedTsUs = -1.0;
                     auto lastSent = std::chrono::steady_clock::time_point{};
                     auto next = std::chrono::steady_clock::now();
-                    auto stillInterval = [&]() -> std::chrono::milliseconds {
-                        static constexpr int kSettleIntervalsMs[6] = {35, 50, 70, 95, 120, 150};
-                        if (settleRemaining > 0) {
-                            const int idx = std::clamp(6 - settleRemaining, 0, 5);
-                            return std::chrono::milliseconds(kSettleIntervalsMs[idx]);
-                        }
-                        return std::chrono::milliseconds(250);
-                    };
 
                     while (!stop.stop_requested()) {
                         {
@@ -319,11 +312,11 @@ VideoPipeline::VideoPipeline(Display display,
                         unsigned waitMs = 100;
                         if (valid) {
                             const auto sinceLast = beforeCapture - lastSent;
-                            const auto still = stillInterval();
+                            const auto still = stillFrameInterval(settleRemaining);
                             if (kfPending || sinceLast >= still) {
                                 waitMs = 0;
                             } else {
-                                const auto stillRemMs = std::chrono::duration_cast<std::chrono::milliseconds>(still - sinceLast).count();
+                                const auto stillRemMs = std::chrono::ceil<std::chrono::milliseconds>(still - sinceLast).count();
                                 const auto capMs = std::clamp<long long>(frameInterval.count() / 1000, 1, 16);
                                 waitMs = static_cast<unsigned>(std::clamp<long long>(stillRemMs, 1, capMs));
                             }
@@ -373,13 +366,20 @@ VideoPipeline::VideoPipeline(Display display,
                             }
                             consecutiveErrors = 0;
                             consecutiveDesktopSwitches = 0;
-                            settleRemaining = 6;
+                            settleRemaining = kSettleFrames;
                         }
                         valid |= changed;
 
                         bool encoded = false;
-                        // Resend a still frame on a fast post-motion settle burst, then every 250 ms.
-                        if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
+                        // The queue can fill during capture. Only optional repeats yield here,
+                        // including on encoders that never defer motion before capture.
+                        const auto stillDeadline = lastSent + stillFrameInterval(settleRemaining);
+                        const bool repeatDue = valid && !changed && !kfPending && now >= stillDeadline;
+                        const bool deferRepeat = repeatDue && pendingVideoPackets &&
+                            shouldDeferCapture(pendingVideoPackets(), targetBitrate_.load(std::memory_order_relaxed),
+                                               std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSent).count(),
+                                               codec, fps);
+                        if (valid && (changed || kfPending || (repeatDue && !deferRepeat))) {
                             const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
                             if (encoder && (encoder->needsFpsReopen(fps, rate) || encoderForCpuInput != desktop->isSoftwareCapture())) {
@@ -514,6 +514,9 @@ VideoPipeline::VideoPipeline(Display display,
                             }
                         } else if (std::chrono::steady_clock::now() - beforeCapture < std::chrono::milliseconds(1)) {
                             next = std::chrono::steady_clock::now() + std::min(frameInterval, std::chrono::microseconds(16000));
+                            if (valid && settleRemaining > 0) {
+                                next = settleRetryAt(now, next, stillDeadline);
+                            }
                             std::unique_lock lk(switchMutex_);
                             switchCv_.wait_until(lk, next, [&] {
                                 return stop.stop_requested() || pendingDisplay_.has_value();

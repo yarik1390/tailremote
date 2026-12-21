@@ -1,4 +1,5 @@
 #include "../host/media/EncoderSelection.h"
+#include "../host/rtc/StillFramePolicy.h"
 
 using tv::encoderTuning;
 using tv::requiresFpsReopen;
@@ -118,5 +119,27 @@ static_assert(shouldDeferCapture(3, 300000, 999, VideoCodec::H264, 90));
 static_assert(!shouldDeferCapture(48, 100000000, 10, VideoCodec::H264, 120));
 static_assert(shouldDeferCapture(49, 100000000, 10, VideoCodec::H264, 120));
 static_assert(!shouldDeferCapture(1024, 300000, 1000, VideoCodec::H264, 120));
+
+constexpr bool stillFrameSchedule() {
+    constexpr int deadlinesMs[] = {35, 85, 155, 250, 370, 520};
+    int elapsed = 0;
+    for (int remaining = tv::kSettleFrames; remaining > 0; --remaining) {
+        elapsed += static_cast<int>(tv::stillFrameInterval(remaining).count());
+        if (elapsed != deadlinesMs[tv::kSettleFrames - remaining]) return false;
+    }
+    return tv::stillFrameInterval(0).count() == 250;
+}
+static_assert(tv::kSettleFrames == 6 && stillFrameSchedule());
+
+constexpr bool settleRetryTiming() {
+    using namespace std::chrono_literals;
+    constexpr auto start = std::chrono::steady_clock::time_point{};
+    constexpr auto due = start + tv::stillFrameInterval(tv::kSettleFrames);
+    return tv::settleRetryAt(start + 10ms, start + 26ms, due) == start + 26ms &&
+           tv::settleRetryAt(start + 34ms, start + 50ms, due) == due &&
+           tv::settleRetryAt(due, due + 16ms, due) == due + 16ms &&
+           tv::settleRetryAt(due + 1ms, due + 17ms, due) == due + 17ms;
+}
+static_assert(settleRetryTiming());
 
 int main() { return 0; }

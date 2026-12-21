@@ -615,7 +615,7 @@ export function initSession({
         request.hdr = true;
         if (prefs.codec === 'auto') request.preferredCodec = 'H265';
       } else if (autoHEVC) {
-        request.preferredCodec = prefs.profile === 'mobile' && host.codecs.includes('H264')
+        request.preferredCodec = (prefs.profile === 'mobile' || (!touchViewer && prefs.sourceDetail)) && host.codecs.includes('H264')
           ? mobileCodecPreference(request.sdp, streamGeometry, prefs.fps, offerMeta.hevcLevel)
           : 'H265';
       } else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
