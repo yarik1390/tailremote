@@ -247,10 +247,10 @@ test('changing video drawing size stops keyboard animation without losing the re
   const h = createHarness({ stageRect: { left: 0, top: 0, width: 390, height: 844 },
     videoWidth: 1280, videoHeight: 720, dpr: 2 });
   h.view.setPixelRatio(1);
-  const original = h.view.frame;
+  const original = { ...h.view.frame };
   h.view.setKeyboardInset(340, 580);
   assert.ok(h.video.classList.contains('kb-pan'));
-  const panned = h.view.frame;
+  const panned = { ...h.view.frame };
   h.setVideoSize(960, 540);
   assert.ok(!h.video.classList.contains('kb-pan'));
   assert.deepEqual(h.view.frame, panned);
@@ -264,7 +264,7 @@ test('a resumed touch stream can change resolution while the video element is de
       videoWidth: 1280, videoHeight: 720, dpr: 2 });
     h.view.setPixelRatio(ratio);
     h.view.panBy(36, 0);
-    const before = h.view.frame;
+    const before = { ...h.view.frame };
     const stream = h.video.srcObject;
     h.video.srcObject = null;
     h.setVideoSize(0, 0, 'emptied');
@@ -327,7 +327,7 @@ test('scale actions follow real size changes and never shrink a stream below fit
   h.view.onResize = () => ratios.push(h.view.fitPixelRatio);
   h.view.setPixelRatio(1);
   h.view.panBy(-37, 0);
-  const before = h.view.frame;
+  const before = { ...h.view.frame };
   h.setVideoSize(1920, 1080);
   assertNear(before.width, h.view.frame.width);
   assertNear(before.left, h.view.frame.left);
@@ -395,6 +395,18 @@ test('preserves active zoom above the zoom limit of the smaller stream', () => {
   h.setVideoSize(0, 0, 'emptied');
   h.setVideoSize(1920, 1080);
   assertNear(h.view.frame.width, 1920 * 2);
+});
+
+test('Fit restores the current stream pinch limit after an adaptive downscale', () => {
+  const h = createHarness({ videoWidth: 2560, videoHeight: 1440, dpr: 1 });
+  h.view.setPixelRatio(2);
+  h.setVideoSize(1280, 720);
+  assert.equal(h.view.isOutOfBounds(), false);
+  assert.equal(h.view.settle(), false);
+  assertNear(h.view.frame.width, 5120);
+  h.view.setPixelRatio(0);
+  h.view.zoomAt(50, { x: 206, y: 457.5 });
+  assertNear(h.view.frame.width, 2560);
 });
 
 test('preserves keyboard reveal across a live resize and restores panned zoom on dismiss', () => {

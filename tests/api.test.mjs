@@ -50,3 +50,20 @@ test('a known denial stays definitive if the error body times out', async (t) =>
   await assert.rejects(api('/stream', 'POST', {fps:30}, 20),
     error => error.status === 403 && !isNetworkError(error));
 });
+
+test('callers can still pass their own abort signal', async (t) => {
+  const controller = new AbortController();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    calls.push(init);
+    return new Response('{}');
+  });
+  await api('/api/clipboard', 'POST', {}, { signal: controller.signal });
+  assert.equal(calls[0].signal, controller.signal);
+});
+
+test('a lost connection keeps its cause and still counts as a network error', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('offline'); });
+  await assert.rejects(api('/api/stream'), (error) =>
+    error.detail === 'offline' && error.cause instanceof TypeError && isNetworkError(error));
+});

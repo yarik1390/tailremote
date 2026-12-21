@@ -35,6 +35,28 @@ int main() {
     CHECK(!selectRelease("[" + list + "]", latest.info.version, true).updateAvailable);
     CHECK(!latest.info.isSetup && latest.info.sha256 == std::string(64,'a'));
     CHECK(check(list,true).info.isSetup);
+
+    // Check the Preview 10 -> 11 transition with stable tags and older previews in the feed.
+    const std::string next = "2.4.0.11";
+    const auto preview = release(next, asset(next) + "," + asset(next, true));
+    const auto feed = "[" + list + R"(,{"draft":false,"tag_name":"v2.4.0"},)" + preview + "]";
+    const auto portable = selectRelease(feed, latest.info.version, false);
+    CHECK(portable.ok && portable.updateAvailable && portable.info.version == "2.4.0-adaptive.11");
+    CHECK(!portable.info.isSetup && portable.info.filename == "TailRemote-Adaptive-2.4.0.11-win64.zip");
+    const auto installed = selectRelease(feed, latest.info.version, true);
+    CHECK(installed.ok && installed.info.isSetup && installed.info.filename == "TailRemote-Adaptive-2.4.0.11-win64-Setup.exe");
+    CHECK(!selectRelease(feed, portable.info.version, false).updateAvailable);
+    CHECK(!check(preview + "," + preview).ok);
+    CHECK(!check(list + "," + release(next, "")).ok);
+    CHECK(!check(release(next, asset(next, true))).ok);
+    CHECK(!check(release(v, asset(v).replace(zip.find("https:"), 6, "http:"))).ok);
+    auto withNotes = [&](const std::string& notes) {
+        return check(R"({"body":")" + notes + R"(",)" + preview.substr(1));
+    };
+    CHECK(withNotes("Preview 11").info.notes == "Preview 11");
+    CHECK(withNotes(std::string(4097, 'x')).info.notes.empty());
+    CHECK(withNotes(R"(Bad\u0000text)").info.notes.empty());
+
     CHECK(check(release(v,zip),true).ok);
     CHECK(!check(release(v,zip+","+zip)).ok);
     CHECK(!check(release(v,exe+","+exe),true).ok);

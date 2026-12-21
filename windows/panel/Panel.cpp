@@ -460,6 +460,8 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
                     PostMessageW(existing, triggerManualUpdateCheck, 0, 0);
                 else if (startupSilentCheck)
                     PostMessageW(existing, triggerSilentUpdateCheck, 0, 0);
+                else if (startupShowVddGuide)
+                    PostMessageW(existing, triggerVddGuide, 0, 0);
             }
         }
         CloseHandle(mutex);

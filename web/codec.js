@@ -65,20 +65,47 @@ async function cachedDecodingCheck(key, video, predicate) {
 // RFC 7798 defaults to Main profile, Main tier and a single RTP stream.
 function hevcParams(fields) {
   const fmtp = new Map(fields.toLowerCase().split(';').map((field) => field.trim().split('=')));
-  if ((fmtp.get('profile-id') ?? '1') !== '1' ||
+  if (!['1', '2'].includes(fmtp.get('profile-id') ?? '1') ||
       (fmtp.get('tier-flag') ?? '0') !== '0' ||
       (fmtp.get('tx-mode') ?? 'srst') !== 'srst') return null;
   return fmtp;
 }
 
-function hasCompatibleHEVC(receiverCodecs) {
+function hasCompatibleHEVC(receiverCodecs, profileId = '1') {
   for (const { mimeType, sdpFmtpLine = '' } of receiverCodecs) {
-    if (mimeType.toLowerCase() === 'video/h265' && hevcParams(sdpFmtpLine)) return true;
+    if (mimeType.toLowerCase() !== 'video/h265') continue;
+    const params = hevcParams(sdpFmtpLine);
+    if (params && (params.get('profile-id') ?? '1') === profileId) return true;
   }
   return false;
 }
 
-export async function probeHEVCLevel(display, fps, requirePowerEfficient = true) {
+export function hasMain10HEVC(receiverCodecs) {
+  return hasCompatibleHEVC(receiverCodecs, '2');
+}
+
+export function sortVideoCodecs(localCodecs, preferred, autoHEVC, preferHdr = false) {
+  const priority = (c) => {
+    const name = String(c.mimeType).replace(/^video\//i, '').replaceAll('.', '').toUpperCase();
+    if (name !== preferred) return (autoHEVC || preferHdr) && name === 'H264' ? 2 : 3;
+    const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+    if (preferred === 'H265' && preferHdr) {
+      return /(?:^|;)\s*profile-id=2(?:$|;)/.test(fmtp) ? 0 : 1;
+    }
+    return preferred === 'H264' && fmtp.includes('profile-level-id=6400') &&
+      fmtp.includes('packetization-mode=1') ? 0 : 1;
+  };
+  return [...localCodecs].sort((a, b) => priority(a) - priority(b));
+}
+
+export function isIOSWebKit(nav = typeof navigator !== 'undefined' ? navigator : null) {
+  if (!nav) return false;
+  const ua = String(nav.userAgent || '');
+  if (/\b(?:iPhone|iPad|iPod)\b/i.test(ua)) return true;
+  return /\bMacintosh\b/i.test(ua) && Number(nav.maxTouchPoints || 0) > 1;
+}
+
+export async function probeHEVCLevel(display, fps, requirePowerEfficient = true, profileId = 1) {
   if (!navigator.mediaCapabilities?.decodingInfo) return null;
   const { pixelWidth: width, pixelHeight: height } = display;
   const pixels = width * height;
@@ -86,27 +113,45 @@ export async function probeHEVCLevel(display, fps, requirePowerEfficient = true)
     pixels <= frame && pixels * fps <= second && Math.max(width, height) <= Math.sqrt(frame * 8));
   const maxIdx = targetIdx === -1 ? hevcLevels.length - 1 : targetIdx;
 
-  // Probe the actual decoder from the level needed for this display down to the highest
-  // supported level, without capping to Chrome's conservative SDP level-id=93 default.
-  const prefix = requirePowerEfficient ? 'hevc' : 'hevc-s';
-  for (let i = maxIdx; i >= 0; i--) {
-    const [level, frame, second] = hevcLevels[i];
-    const [w, h] = fittedSize(width, height, fps, 1, frame, second, Math.sqrt(frame * 8));
-    const video = {
-      contentType: 'video/H265;profile-id=1;tx-mode=SRST;level-id=' + level,
-      width: w,
-      height: h,
-      framerate: fps,
-      bitrate: Math.min(50000000, Math.round(w * h * fps * 0.12)),
-    };
-    const ok = await cachedDecodingCheck(
-      `${prefix}:${level}:${w}x${h}@${fps}`,
-      video,
-      (info) => info.supported && info.smooth && (!requirePowerEfficient || info.powerEfficient)
-    );
-    if (ok) return level;
+  const base = profileId === 2 ? 'hevc10' : 'hevc';
+  const runProbe = async (prefix, contentTypeFor, predicate) => {
+    for (let i = maxIdx; i >= 0; i--) {
+      const [level, frame, second] = hevcLevels[i];
+      const [w, h] = fittedSize(width, height, fps, 1, frame, second, Math.sqrt(frame * 8));
+      const video = {
+        contentType: contentTypeFor(level),
+        width: w,
+        height: h,
+        framerate: fps,
+        bitrate: Math.min(50000000, Math.round(w * h * fps * 0.12)),
+      };
+      const ok = await cachedDecodingCheck(
+        `${prefix}:${level}:${w}x${h}@${fps}`,
+        video,
+        predicate
+      );
+      if (ok) return level;
+    }
+    return null;
+  };
+
+  const fmtpType = (level) => `video/H265;profile-id=${profileId};tx-mode=SRST;level-id=${level}`;
+  const level = await runProbe(
+    requirePowerEfficient ? base : `${base}-s`,
+    fmtpType,
+    (info) => info.supported && info.smooth && (!requirePowerEfficient || info.powerEfficient)
+  );
+  if (level) return level;
+  if (requirePowerEfficient) {
+    return isIOSWebKit()
+      ? runProbe(`${base}-pe`, fmtpType, (info) => info.supported && info.powerEfficient)
+      : null;
   }
-  return null;
+
+  const supportedLevel = await runProbe(`${base}-sup`, fmtpType, (info) => info.supported);
+  if (supportedLevel || profileId !== 1) return supportedLevel;
+
+  return runProbe(`${base}-bare`, () => 'video/H265', (info) => info.supported);
 }
 
 export async function supportsEfficientHEVC(hostCodecs, receiverCodecs, display, fps) {
@@ -119,7 +164,6 @@ export async function supportsEfficientHEVC(hostCodecs, receiverCodecs, display,
   if (!entry) return false;
   const [, frame, second] = entry;
   const [w, h] = fittedSize(display.pixelWidth, display.pixelHeight, fps, 1, frame, second, Math.sqrt(frame * 8));
-  // Avoid auto-selecting HEVC when the verified level would crush a >= 720p display below 720p.
   const minAcceptablePixels = Math.min(display.pixelWidth * display.pixelHeight, 1280 * 720);
   return w * h >= minAcceptablePixels;
 }
@@ -177,32 +221,138 @@ function applyH264LevelUpgrades(sdp, pts, replacements) {
   ).join('\r\n');
 }
 
-function applyHEVCLevelUpgrade(sdp, h265PTs, verifiedLevel) {
-  if (!verifiedLevel || !h265PTs.size) return sdp;
-  return sdp.split('\r\n').map((line) => {
-    const match = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
-    if (!match || !h265PTs.has(match[1])) return line;
-    const fmtp = hevcParams(match[2]);
-    if (!fmtp) return line;
-    const currentLevel = Number(fmtp.get('max-recv-level-id') ?? fmtp.get('level-id') ?? 93);
-    if (verifiedLevel <= currentLevel) return line;
-    if (fmtp.has('max-recv-level-id')) {
-      return line.replace(/\bmax-recv-level-id=\d+\b/i, 'max-recv-level-id=' + verifiedLevel);
+// Payload numbers may be reused in audio and video. Match fmtp only within
+// its video section, including Safari offers that omit the HEVC fmtp entirely.
+function* hevcPayloads(lines) {
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i++].startsWith('m=video ')) continue;
+    const payloads = new Map(), formats = new Map();
+    for (; i < lines.length && !lines[i].startsWith('m='); i++) {
+      const rtp = /^a=rtpmap:(\d+)\s+(?:H265|HEVC)\/90000\b/i.exec(lines[i]);
+      if (rtp) payloads.set(rtp[1], i);
+      const fmtp = /^a=fmtp:(\d+)\s+(.*)$/i.exec(lines[i]);
+      if (fmtp) formats.set(fmtp[1], { index: i, fields: fmtp[2] });
     }
-    if (/\blevel-id=\d+\b/i.test(line)) {
-      return line.replace(/\blevel-id=\d+\b/i, 'level-id=' + verifiedLevel);
+    for (const [pt, rtpIndex] of payloads) {
+      const format = formats.get(pt);
+      const params = hevcParams(format?.fields ?? '');
+      if (!params) continue;
+      const level = Number(params.get('max-recv-level-id') ?? params.get('level-id') ?? 93);
+      yield { pt, rtpIndex, index: format?.index, params, level };
     }
-    return `${line};level-id=${verifiedLevel}`;
-  }).join('\r\n');
+  }
 }
 
-export async function setViewerOffer(pc, display, fps, codec) {
+function applyHEVCLevelUpgrade(sdp, main, main10) {
+  if (!main && !main10) return sdp;
+  const lines = sdp.split('\r\n');
+  for (const { pt, rtpIndex, index, params, level } of hevcPayloads(lines)) {
+    const verified = params.get('profile-id') === '2' ? main10 : main;
+    if (!verified || verified <= level) continue;
+    if (index === undefined) {
+      lines[rtpIndex] += `\r\na=fmtp:${pt} level-id=${verified};tx-mode=SRST`;
+    } else if (params.has('max-recv-level-id')) {
+      lines[index] = lines[index].replace(/\bmax-recv-level-id=\d+\b/i, 'max-recv-level-id=' + verified);
+    } else if (params.has('level-id')) {
+      lines[index] = lines[index].replace(/\blevel-id=\d+\b/i, 'level-id=' + verified);
+    } else {
+      lines[index] += ';level-id=' + verified;
+    }
+  }
+  return lines.join('\r\n');
+}
+
+// Windows can override its SDP limit with this value. Never forward a
+// rejected upgrade, or use the Main decoder's level for a Main 10 stream.
+function acceptedHEVCLevel(sdp, preferHdr, main, main10) {
+  let receive = 0, receive10 = 0;
+  for (const { params, level } of hevcPayloads(sdp.split('\r\n'))) {
+    if (!hevcLevels.some(([id]) => id === level)) continue;
+    if (params.get('profile-id') === '2') receive10 = Math.max(receive10, level);
+    else receive = Math.max(receive, level);
+  }
+  if (preferHdr && receive10) return main10 ? Math.min(main10, receive10) : null;
+  return main && receive ? Math.min(main, receive) : null;
+}
+
+function applyOpusStereo(sdp) {
+  const lines = sdp.split('\r\n');
+  const out = [];
+  for (let i = 0; i < lines.length; ) {
+    if (!lines[i].startsWith('m=audio ')) {
+      out.push(lines[i++]);
+      continue;
+    }
+    let end = i + 1;
+    while (end < lines.length && !lines[end].startsWith('m=')) end++;
+    const section = lines.slice(i, end);
+    const opusPTs = new Set();
+    for (const line of section) {
+      const m = /^a=rtpmap:(\d+)\s+opus\/48000\/2\b/i.exec(line);
+      if (m) opusPTs.add(m[1]);
+    }
+    if (!opusPTs.size) {
+      out.push(...section);
+      i = end;
+      continue;
+    }
+    const seenFmtp = new Set();
+    for (const line of section) {
+      const m = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
+      if (m && opusPTs.has(m[1])) seenFmtp.add(m[1]);
+    }
+    for (const line of section) {
+      const fmtpMatch = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
+      if (fmtpMatch && opusPTs.has(fmtpMatch[1])) {
+        const params = fmtpMatch[2].trim();
+        if (!params) {
+          out.push(`a=fmtp:${fmtpMatch[1]} stereo=1`);
+        } else if (/(?:^|;)\s*stereo=/i.test(params)) {
+          out.push(line);
+        } else {
+          out.push(params.endsWith(';')
+            ? `a=fmtp:${fmtpMatch[1]} ${params}stereo=1`
+            : `a=fmtp:${fmtpMatch[1]} ${params};stereo=1`);
+        }
+        continue;
+      }
+      out.push(line);
+      const rtpmapMatch = /^a=rtpmap:(\d+)\s+opus\/48000\/2\b/i.exec(line);
+      if (rtpmapMatch && !seenFmtp.has(rtpmapMatch[1])) {
+        out.push(`a=fmtp:${rtpmapMatch[1]} stereo=1`);
+      }
+    }
+    i = end;
+  }
+  return out.join('\r\n');
+}
+
+async function applyOfferCandidates(pc, offer, candidates) {
+  const tried = new Set();
+  for (const sdp of candidates) {
+    if (tried.has(sdp)) continue;
+    tried.add(sdp);
+    try {
+      await pc.setLocalDescription(sdp === offer.sdp ? offer : { type: offer.type, sdp });
+      return sdp;
+    } catch (error) {
+      if (error?.name !== 'InvalidModificationError' || sdp === offer.sdp) throw error;
+    }
+  }
+}
+
+export async function setAudioOffer(pc) {
+  const offer = await pc.createOffer();
+  await applyOfferCandidates(pc, offer, [applyOpusStereo(offer.sdp), offer.sdp]);
+}
+
+export async function setViewerOffer(pc, display, fps, codec, preferHdr = false) {
   const offer = await pc.createOffer();
   const normalizedCodec = String(codec || 'auto').toUpperCase();
   const wantH264 = normalizedCodec === 'AUTO' || normalizedCodec === 'H264';
   const wantH265 = normalizedCodec === 'AUTO' || normalizedCodec === 'H265' || normalizedCodec === 'HEVC';
   if ((!wantH264 && !wantH265) || !navigator.mediaCapabilities?.decodingInfo) {
-    await pc.setLocalDescription(offer);
+    await applyOfferCandidates(pc, offer, [applyOpusStereo(offer.sdp), offer.sdp]);
     return { hevcLevel: null };
   }
 
@@ -242,19 +392,18 @@ export async function setViewerOffer(pc, display, fps, codec) {
     }));
   }
 
-  const h265PTs = new Set(
-    wantH265
-      ? [...offer.sdp.matchAll(/^a=rtpmap:(\d+)\s+(?:H265|HEVC)\/90000\b/gim)].map((m) => m[1])
-      : []
-  );
-  const hevcWork = h265PTs.size
-    ? probeHEVCLevel(display, fps, normalizedCodec === 'AUTO')
+  const hasHEVC = wantH265 && !hevcPayloads(offer.sdp.split('\r\n')).next().done;
+  const hevcMainWork = hasHEVC
+    ? probeHEVCLevel(display, fps, normalizedCodec === 'AUTO', 1)
+    : Promise.resolve(null);
+  const hevcMain10Work = hasHEVC && preferHdr
+    ? probeHEVCLevel(display, fps, false, 2)
     : Promise.resolve(null);
 
-  const [, verifiedHEVCLevel] = await Promise.all([h264Work, hevcWork]);
+  const [, verifiedMainLevel, verifiedMain10Level] = await Promise.all([h264Work, hevcMainWork, hevcMain10Work]);
 
   const sdpWithH264 = applyH264LevelUpgrades(offer.sdp, h264PTs, replacements);
-  const sdpWithHEVC = applyHEVCLevelUpgrade(offer.sdp, h265PTs, verifiedHEVCLevel);
+  const sdpWithHEVC = applyHEVCLevelUpgrade(offer.sdp, verifiedMainLevel, verifiedMain10Level);
   const sdpWithBoth = sdpWithHEVC === offer.sdp ? sdpWithH264
     : applyH264LevelUpgrades(sdpWithHEVC, h264PTs, replacements);
 
@@ -262,31 +411,62 @@ export async function setViewerOffer(pc, display, fps, codec) {
   // distinct change once and propagate errors unrelated to SDP editing.
   const variants = new Set([sdpWithBoth, sdpWithH264, sdpWithHEVC]);
   variants.delete(offer.sdp);
-  let accepted = offer.sdp;
-  for (const sdp of variants) {
-    try {
-      await pc.setLocalDescription({ type: offer.type, sdp });
-      accepted = sdp;
-      break;
-    } catch (error) {
-      if (error.name !== 'InvalidModificationError') throw error;
-    }
-  }
-  if (accepted === offer.sdp) await pc.setLocalDescription(offer);
-  if (!verifiedHEVCLevel || !h265PTs.size) return { hevcLevel: null };
-
-  // Windows can use an out-of-band level to override the SDP. Never pass a
-  // rejected upgrade through that path. The receiver limit takes precedence.
-  let receiveLevel = 0;
-  for (const line of (pc.localDescription?.sdp ?? accepted).split('\r\n')) {
-    const match = /^a=fmtp:(\d+)\s+(.*)$/i.exec(line);
-    if (!match || !h265PTs.has(match[1])) continue;
-    const fmtp = hevcParams(match[2]);
-    if (!fmtp) continue;
-    const level = Number(fmtp.get('max-recv-level-id') ?? fmtp.get('level-id') ?? 93);
-    if (hevcLevels.some(([id]) => id === level)) receiveLevel = Math.max(receiveLevel, level);
-  }
-  return { hevcLevel: Math.min(verifiedHEVCLevel, receiveLevel || 93) };
+  const accepted = await applyOfferCandidates(pc, offer, [
+    ...[...variants].map(applyOpusStereo),
+    ...variants,
+    applyOpusStereo(offer.sdp),
+    offer.sdp,
+  ]);
+  const hevcLevel = acceptedHEVCLevel(pc.localDescription?.sdp ?? accepted,
+    preferHdr, verifiedMainLevel, verifiedMain10Level);
+  return { hevcLevel };
 }
 
-// Video playout hints now use the same WebRTC sample as the stats HUD.
+export function codecName(name) {
+  return String(name)
+    .replace(/^video\//i, '')
+    .replaceAll('.', '')
+    .toUpperCase();
+}
+
+export function isHevcDecodeFailure({
+  diagBefore,
+  diagAfter,
+  keyframeRequested,
+  codecPref,
+  hostSupportsH264,
+  alreadyFellBack,
+  streamReady,
+} = {}) {
+  if (!diagBefore || !diagAfter) return false;
+  return (
+    codecPref === 'auto' &&
+    !alreadyFellBack &&
+    hostSupportsH264 === true &&
+    keyframeRequested === true &&
+    /h265|hevc/i.test(diagAfter.codec || '') &&
+    !streamReady &&
+    diagAfter.framesDecoded === 0 &&
+    Math.max(diagBefore.packetsLost || 0, diagAfter.packetsLost || 0) === 0 &&
+    (diagAfter.framesReceived || 0) >= 2 &&
+    (diagAfter.packetsReceived || 0) >= 30 &&
+    (diagAfter.framesReceived || 0) - (diagBefore.framesReceived || 0) >= 2 &&
+    (diagAfter.packetsReceived || 0) - (diagBefore.packetsReceived || 0) >= 15
+  );
+}
+
+export function createHevcFallbackTracker() {
+  let zeroDecodeSessions = 0;
+  return {
+    reset() {
+      zeroDecodeSessions = 0;
+    },
+    get count() {
+      return zeroDecodeSessions;
+    },
+    record(args) {
+      zeroDecodeSessions = isHevcDecodeFailure(args) ? zeroDecodeSessions + 1 : 0;
+      return zeroDecodeSessions >= 2;
+    },
+  };
+}

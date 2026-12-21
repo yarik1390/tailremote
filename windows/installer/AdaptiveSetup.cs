@@ -190,11 +190,39 @@ internal static class AdaptiveSetup {
         File.WriteAllLines(Path.Combine(stage,"install-manifest.txt"), files.Select(n => n.Replace('/','\\')));
     }
 
+    // The local API first requires a per-process key in Adaptive Preview 11.
+    // Re-read it after every service restart, including during rollback.
+    static bool UsesLocalKey(string product) {
+        return product != "2.1.0" && Numeric(product) >= new Version(2, 4, 0, 11);
+    }
+
+    static string ReadLocalKey(string folder) {
+        var path = Path.Combine(folder, "local.key");
+        Regular(folder);
+        Regular(path);
+        using (var stream = File.OpenRead(path)) {
+            if (stream.Length < 64 || stream.Length > 66) return null;
+            using (var reader = new BinaryReader(stream)) {
+                var key = Encoding.ASCII.GetString(reader.ReadBytes(66)).TrimEnd('\r', '\n');
+                return Regex.IsMatch(key, @"\A[0-9a-f]{64}\z") ? key : null;
+            }
+        }
+    }
+
     static bool Ready(string expected, out int viewers) {
         viewers = -1;
         var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:17581/api/status");
         req.Proxy = null;
         req.AllowAutoRedirect = false;
+        if (UsesLocalKey(VersionOf(Exe))) {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TailRemote");
+            string key;
+            try { key = ReadLocalKey(folder); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            if (key == null) return false;
+            req.Headers["X-TailRemote-Local"] = key;
+        }
         req.Timeout = req.ReadWriteTimeout = 2500;
         using (var response = req.GetResponse())
         using (var reader = new StreamReader(response.GetResponseStream())) {
@@ -333,6 +361,17 @@ internal static class AdaptiveSetup {
     }
 
     static void RehearseSwitch(string root) {
+        Require(!UsesLocalKey("2.1.0") && !UsesLocalKey("2.1.0-adaptive.9") &&
+                !UsesLocalKey("2.2.0-adaptive.10") && UsesLocalKey("2.4.0-adaptive.11") &&
+                UsesLocalKey("2.4.0-adaptive.12"), "Local management version check failed.");
+        var keyFile = Path.Combine(root, "local.key");
+        var key = new string('a', 64);
+        File.WriteAllText(keyFile, key + "\n", Encoding.ASCII);
+        Require(ReadLocalKey(root) == key, "Local key read failed.");
+        File.WriteAllText(keyFile, new string('b', 64), Encoding.ASCII);
+        Require(ReadLocalKey(root) == new string('b', 64), "Local key rotation failed.");
+        File.WriteAllText(keyFile, key + "0", Encoding.ASCII);
+        Require(ReadLocalKey(root) == null, "Invalid local key accepted.");
         var live = Path.Combine(root, "current");
         var stage = Path.Combine(root, "stage");
         var backup = Path.Combine(root, "backup");

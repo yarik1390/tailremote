@@ -18,6 +18,7 @@ struct StreamStats {
     std::string capture;
     std::string colorConvert;
     std::string error;
+    std::string errorCode;
     int frames = 0, targetBitrate = 0;
     std::atomic_int captureFps{60};
     std::atomic<int> captureScale{100};
@@ -25,6 +26,7 @@ struct StreamStats {
     std::atomic_bool forceKeyFrame{false};
     int maxBitrate = 0;
     int width = 0, height = 0;
+    bool hdr = false;
     double seconds = 0;
 };
 
@@ -43,10 +45,12 @@ public:
                   std::function<void()> onFatalStop = {},
                   std::function<void(bool)> onCursorEmbedded = {},
                   std::function<void(const char*)> onCursorShape = {},
+                  bool hdr = false,
                   std::function<uint32_t()> pendingVideoPackets = {});
     ~VideoPipeline();
 
     void setTargetBitrate(int bps);
+    int targetBitrate() const { return targetBitrate_.load(std::memory_order_relaxed); }
     bool switchDisplay(Display nextDisplay);
 
 private:

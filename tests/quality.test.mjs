@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { captureBounds, initialBudget, needsMobileOffer, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
+import { captureBounds, offerBounds, initialBudget, needsMobileOffer, nextQualityRevision, createGovernor, preset, profiles, rates, restoreQuality, streamLimits } from '../web/quality.js';
 
 test('Ultra Smooth limits traffic at 120 fps without changing custom or LAN budgets', () => {
   const smooth = restoreQuality({profile:'smooth', bitrate:45}, false);
@@ -311,4 +311,12 @@ test('detect growing queues and bound browser playout hints', () => {
   assert.equal(next({rtt:30}).target, 75);
   assert.equal(path('latency')({jitter:95}).target, 30);
   assert.equal(next({rtt:null,jitter:null}).target, 75);
+});
+
+test('offer bounds combine the viewer cap with the selected resolution', (t) => {
+  const display = {pixelWidth:3840, pixelHeight:2160};
+  assert.deepEqual(offerBounds(true, display, {resolution:720, dataSaver:false}), {maxWidth:1280,maxHeight:720});
+  assert.deepEqual(offerBounds(true, display, {resolution:0, dataSaver:true}), {maxWidth:1920,maxHeight:1080});
+  assert.deepEqual(offerBounds(true, {pixelWidth:1080,pixelHeight:1920}, {resolution:2160, dataSaver:false}),
+    {maxWidth:2160,maxHeight:3840});
 });

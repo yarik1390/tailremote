@@ -77,7 +77,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
             beginDiscovery();
     }
     if (timer == 8) {
-        if (model.updateState == "verifying" || model.updateState == "installing") {
+        if (model.updateState == "verifying") {
             dialogs.updateSpinAngle = std::fmod(dialogs.updateSpinAngle + 12.0f, 360.0f);
             invalidateControl(FooterVersion);
         } else {
@@ -179,18 +179,9 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         }
         return 0;
     }
-    case vddActionDone: {
-        std::unique_ptr<std::wstring> err((std::wstring *)b);
-        vddBusy = false;
-        if (!window || !IsWindow(w))
-            return 0;
-        if (err && !err->empty()) {
-            auto body = tv::i18n::format(T(tv::i18n::Key::VddFailedBodyFmt), L"{error}", *err);
-            MessageBoxW(window, body.c_str(), T(tv::i18n::Key::VddFailedTitle).c_str(), MB_ICONWARNING);
-        }
-        refresh();
+    case triggerVddGuide:
+        openVddDialog();
         return 0;
-    }
     case triggerManualUpdateCheck:
         startUpdateCheck(true);
         return 0;
@@ -254,16 +245,12 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             model.updateState = "available";
             model.updateAvailable = res->info.version;
             render();
-            startUpdateInstall();
+            if (manual) promptAvailableUpdate();
         } else {
             dialogs.activeUpdateInfo.reset();
-            if (!dialogs.updateApplyBusy && model.updateState != "downloading" &&
-                model.updateState != "verifying" && model.updateState != "installing" &&
-                model.updateState != "idle") {
-                model.updateState = "idle";
-                model.updateAvailable.clear();
-                render();
-            }
+            model.updateState = "idle";
+            model.updateAvailable.clear();
+            render();
             if (manual) {
                 auto body = tv::i18n::format(T(tv::i18n::Key::UpdateUpToDateBodyFmt), L"{version}",
                                              tv::i18n::toWide(res->currentVersion));
@@ -281,9 +268,6 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             if (b >= 0 && b <= 1000) model.updateProgress = double(b) / 1000.0;
         } else if (st == tv::updater::ApplyStage::Verifying) {
             model.updateState = "verifying";
-            model.updateProgress = 1.0;
-        } else {
-            model.updateState = "installing";
             model.updateProgress = 1.0;
         }
         render();

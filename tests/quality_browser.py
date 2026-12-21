@@ -93,7 +93,9 @@ def check_phone_zoom(page):
           changedTouches:touches,bubbles:true,cancelable:true}));
       };
       fire('touchstart',60);
-      fire('touchmove',270);
+      // The first movement distinguishes pinch from two-finger scroll.
+      fire('touchmove',80);
+      fire('touchmove',360);
       fire('touchend',0);
     }""")
     zoomed = page.evaluate('videoRect()')

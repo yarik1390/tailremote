@@ -17,7 +17,7 @@ final class HubViewController: NSViewController {
     let titlebarTabsContainer = ThemedView(style: .fill(.labelColor, alpha: 0.06))
     var tailscaleTabBtn: ShareTabButton!
     var directTabBtn: ShareTabButton!
-    private let statusPill = ThemedView(pill: true)
+    let statusPill = ThemedView(pill: true)
     private let statusDot = HubTheme.makeDot(size: 7, color: .systemGreen)
     let statusLabel = HubTheme.makeLabel("", size: 12, weight: .semibold)
 
@@ -52,8 +52,8 @@ final class HubViewController: NSViewController {
     private var lastFooterLanguageCode: String?
     private var lastFooterAppVersion: String?
     private let displayErrorLabel = HubTheme.makeLabel("", size: 12, color: .systemRed)
-    private let remoteUnlockCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-    private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let remoteUnlockCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     private var observers: [NSObjectProtocol] = []
     private var peerRowsByID: [String: PeerRow] = [:]
@@ -192,7 +192,7 @@ final class HubViewController: NSViewController {
 
         footerUpdateBox.translatesAutoresizingMaskIntoConstraints = false
         footerUpdateBox.setContentHuggingPriority(.required, for: .horizontal)
-        footerUpdateBox.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footerUpdateBox.setContentCompressionResistancePriority(.init(490), for: .horizontal)
         footerUpdateBox.pinSize(height: 24)
 
         displayErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -201,7 +201,9 @@ final class HubViewController: NSViewController {
             cb.target = self
             cb.action = action
             cb.translatesAutoresizingMaskIntoConstraints = false
+            cb.lineBreakMode = .byTruncatingTail
             cb.setContentHuggingPriority(.required, for: .horizontal)
+            cb.setContentCompressionResistancePriority(.init(480), for: .horizontal)
         }
 
         let footerStack = HubTheme.makeStack([
@@ -210,7 +212,7 @@ final class HubViewController: NSViewController {
             HubTheme.makeSpacer(),
             remoteUnlockCheckbox,
             launchAtLoginCheckbox
-        ], orientation: .horizontal, alignment: .centerY, spacing: 12)
+        ], orientation: .horizontal, alignment: .centerY, spacing: 10)
         footerBar.addSubview(footerStack)
         footerStack.pinEdges(to: footerBar, horizontal: 18, vertical: 12)
 
@@ -285,7 +287,7 @@ final class HubViewController: NSViewController {
                     ? lang.t("status.connected", ["count": "\(state.connections)"])
                     : lang.t("status.ready")))
         let statusColor: NSColor = ready ? .systemGreen : .systemOrange
-        statusLabel.textColor = ready ? NSColor.labelColor.withAlphaComponent(0.75) : .systemOrange
+        statusLabel.textColor = ready ? .labelColor : .systemOrange
         statusDot.style = .fill(statusColor)
         statusPill.style = .fill(statusColor, alpha: 0.11)
 
@@ -428,7 +430,7 @@ final class HubViewController: NSViewController {
         case .available(let release):
             let text = lang.t("menu.updateAvailable", ["version": release.version])
             next = makeFooterIconButton(symbol: "arrow.up.circle.fill", size: 16, tint: .controlAccentColor, tooltip: text, a11y: text) {
-                updater.install(release: release)
+                updater.presentAvailableUpdate(release)
             }
         case .downloading(let version, let progress):
             let ring = CustomDrawView(width: 23, height: 15, content: .progressRing(progress))

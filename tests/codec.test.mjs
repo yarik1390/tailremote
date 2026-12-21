@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mobileCodecPreference, setViewerOffer } from '../web/codec.js';
+import { hasMain10HEVC, mobileCodecPreference, setViewerOffer } from '../web/codec.js';
 
 const display = { pixelWidth: 1920, pixelHeight: 1080 };
 const fps = 60;
@@ -35,7 +35,8 @@ function mockBrowser(t, lines, decodingInfo, rejectDescription = () => false) {
       else delete globalThis[key];
     });
   }
-  const offer = { type: 'offer', sdp: ['v=0', ...lines, ''].join('\r\n') };
+  const pts = lines.filter(line => line.startsWith('a=rtpmap:')).map(line => line.split(' ')[0].slice(9));
+  const offer = { type: 'offer', sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF ' + pts.join(' '), ...lines, ''].join('\r\n') };
   const pc = {
     async createOffer() { return offer; },
     async setLocalDescription(description) {
@@ -76,8 +77,7 @@ test('manual H264 probes only compatible Main payloads and upgrades the level in
   })));
   assert.deepEqual(descriptions, [{
     ...offer,
-    sdp: ['v=0', main[0], main[1].replace('4d001f', '4d002a'),
-      main[2], main[3].replace('4d401f', '4d402a'), ...otherPayloads, ...hevc, ''].join('\r\n'),
+    sdp: offer.sdp.replace('4d001f', '4d002a').replace('4d401f', '4d402a'),
   }]);
 });
 
@@ -242,4 +242,17 @@ test('only offered H264 payloads change, even if other codecs use the same fmtp 
   }));
   await setViewerOffer(pc, display, fps, 'H264');
   assert.equal(descriptions[0].sdp, offer.sdp.replace('4d001f', '4d002a').replace('4d401f', '4d402a'));
+});
+
+test('HDR keeps Main and Main 10 levels separate and reports the accepted Main 10 level', async (t) => {
+  const main10 = ['a=rtpmap:102 H265/90000', 'a=fmtp:102 profile-id=2;tx-mode=SRST;level-id=93'];
+  const { pc, probes } = mockBrowser(t, [...hevc, ...main10], (type) => ({
+    supported: !type.includes('level-id=150') || !type.includes('profile-id=2'), smooth: true,
+    powerEfficient: true,
+  }));
+  assert.equal(hasMain10HEVC([{ mimeType: 'video/H265', sdpFmtpLine: 'profile-id=2;tx-mode=SRST;level-id=93' }]), true);
+  assert.equal(hasMain10HEVC([{ mimeType: 'video/H265', sdpFmtpLine: 'profile-id=1;tx-mode=SRST;level-id=93' }]), false);
+  const { hevcLevel } = await setViewerOffer(pc, display, fps, 'auto', true);
+  assert.ok(probes.some(({ video }) => video.contentType.includes('profile-id=2')));
+  assert.equal(hevcLevel, 123);
 });

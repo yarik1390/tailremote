@@ -1,3 +1,5 @@
+import { resolveOfferMaxSize } from './display-mode.js';
+
 // TailRemote Adaptive · 2026-12-15. All rates are ceilings. TailRTC still
 // controls the actual encoder target and packet pacing below those ceilings.
 export const rates = [30, 60, 90, 120];
@@ -92,6 +94,14 @@ export function captureBounds(display, resolution, touch, screenWidth, screenHei
     h = Math.min(h, portrait ? wide : resolution);
   }
   return Number.isFinite(w) ? { maxWidth: w, maxHeight: h } : {};
+}
+
+// Use the same effective bounds when probing decoders and reusing a session.
+export function offerBounds(touchViewer, display, prefs) {
+  const size = resolveOfferMaxSize(touchViewer, display, prefs.dataSaver);
+  if (!prefs.resolution) return size;
+  // Viewer dimensions are already in physical pixels and oriented for touch.
+  return captureBounds(display, prefs.resolution, false, size?.maxWidth, size?.maxHeight, 1);
 }
 
 // One sample per visible second. Ignore sparse/idle desktop samples. A stable

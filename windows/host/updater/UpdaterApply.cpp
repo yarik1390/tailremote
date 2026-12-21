@@ -1,13 +1,44 @@
 #include "Updater.h"
 #include "HttpClient.h"
-#include "WinFs.h"
+#include "ProtectedFs.h"
 #include <windows.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
 #include <softpub.h>
 #include <wintrust.h>
 #include <shlobj.h>
+#include <vector>
 
 namespace tv::updater {
+namespace {
+std::wstring trimWide(std::wstring_view s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == L' ' || s[start] == L'\t' || s[start] == L'\r' || s[start] == L'\n')) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == L' ' || s[end - 1] == L'\t' || s[end - 1] == L'\r' || s[end - 1] == L'\n')) {
+        --end;
+    }
+    return std::wstring(s.substr(start, end - start));
+}
+
+bool wideEqualsIgnoreCase(const std::wstring& a, const std::wstring& b) {
+    return !a.empty() && !b.empty() && _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+std::wstring certNameString(PCCERT_CONTEXT cert, DWORD type, void* typePara) {
+    if (!cert) return {};
+    const DWORD len = CertGetNameStringW(cert, type, 0, typePara, nullptr, 0);
+    if (len <= 1) return {};
+    std::wstring out(len, L'\0');
+    const DWORD written = CertGetNameStringW(cert, type, 0, typePara, out.data(), len);
+    if (written <= 1) return {};
+    out.resize(written - 1);
+    return trimWide(out);
+}
+} // namespace
+
 std::string computeFileSha256(const std::wstring& filePath) {
     HANDLE f = CreateFileW(filePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -60,7 +91,7 @@ std::string computeFileSha256(const std::wstring& filePath) {
     return out;
 }
 
-bool isAuthenticodeSigned(const std::wstring& filePath) {
+long verifyAuthenticodeSignature(const std::wstring& filePath) {
     auto verifyWithFlags = [&](DWORD provFlags) -> LONG {
         WINTRUST_FILE_INFO fileInfo{};
         fileInfo.cbStruct = sizeof(fileInfo);
@@ -88,7 +119,90 @@ bool isAuthenticodeSigned(const std::wstring& filePath) {
     if (status == CERT_E_UNTRUSTEDROOT || status == CERT_E_CHAINING) {
         status = verifyWithFlags(0);
     }
-    return status == ERROR_SUCCESS;
+    return status;
+}
+
+bool isAuthenticodeSigned(const std::wstring& filePath) {
+    return verifyAuthenticodeSignature(filePath) == ERROR_SUCCESS;
+}
+
+SignerIdentity queryAuthenticodeSigner(const std::wstring& filePath) {
+    SignerIdentity id;
+    if (filePath.empty() || fs::isReparsePoint(filePath)) return id;
+
+    HCERTSTORE hStore = nullptr;
+    HCRYPTMSG hMsg = nullptr;
+    if (!CryptQueryObject(CERT_QUERY_OBJECT_FILE, filePath.c_str(),
+                          CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+                          CERT_QUERY_FORMAT_FLAG_BINARY, 0, nullptr, nullptr, nullptr,
+                          &hStore, &hMsg, nullptr)) {
+        return id;
+    }
+
+    DWORD signerInfoSize = 0;
+    if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, nullptr, &signerInfoSize) &&
+        signerInfoSize > 0 && signerInfoSize <= 1024 * 1024) {
+        std::vector<uint8_t> buf(signerInfoSize);
+        if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, buf.data(), &signerInfoSize)) {
+            const auto* signerInfo = reinterpret_cast<const CMSG_SIGNER_INFO*>(buf.data());
+            CERT_INFO certInfo{};
+            certInfo.Issuer = signerInfo->Issuer;
+            certInfo.SerialNumber = signerInfo->SerialNumber;
+            PCCERT_CONTEXT cert = CertFindCertificateInStore(
+                hStore, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_SUBJECT_CERT, &certInfo, nullptr);
+            if (cert) {
+                id.organization = certNameString(cert, CERT_NAME_ATTR_TYPE, const_cast<char*>(szOID_ORGANIZATION_NAME));
+                id.commonName = certNameString(cert, CERT_NAME_ATTR_TYPE, const_cast<char*>(szOID_COMMON_NAME));
+                id.displayName = certNameString(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, nullptr);
+                CertFreeCertificateContext(cert);
+            }
+        }
+    }
+
+    if (hStore) CertCloseStore(hStore, 0);
+    if (hMsg) CryptMsgClose(hMsg);
+    return id;
+}
+
+bool isTrustedUpdatePublisher(const SignerIdentity& candidate, const SignerIdentity& installedSelf) {
+    const std::wstring candOrg = trimWide(candidate.organization);
+    const std::wstring candCn = trimWide(candidate.commonName);
+    const std::wstring candDisplay = trimWide(candidate.displayName);
+    if (candOrg.empty() && candCn.empty() && candDisplay.empty()) return false;
+
+    static constexpr const wchar_t* kOfficialPublishers[] = {
+        L"SignPath Foundation",
+        L"Red Dawn Digital LLC",
+    };
+    for (const wchar_t* official : kOfficialPublishers) {
+        const std::wstring expected(official);
+        if (wideEqualsIgnoreCase(candOrg, expected) ||
+            wideEqualsIgnoreCase(candCn, expected) ||
+            wideEqualsIgnoreCase(candDisplay, expected)) {
+            return true;
+        }
+    }
+
+    const std::wstring selfOrg = trimWide(installedSelf.organization);
+    const std::wstring selfCn = trimWide(installedSelf.commonName);
+    const std::wstring selfDisplay = trimWide(installedSelf.displayName);
+    if (wideEqualsIgnoreCase(candOrg, selfOrg)) return true;
+    if (wideEqualsIgnoreCase(candCn, selfCn)) return true;
+    if (selfOrg.empty() && selfCn.empty() && wideEqualsIgnoreCase(candDisplay, selfDisplay)) return true;
+    return false;
+}
+
+bool isExecutablePayloadPath(const std::wstring& filePath) {
+    const std::wstring ext = fs::extension(filePath);
+    return _wcsicmp(ext.c_str(), L".exe") == 0 ||
+           _wcsicmp(ext.c_str(), L".com") == 0 ||
+           _wcsicmp(ext.c_str(), L".dll") == 0;
+}
+
+bool verifyTrustedUpdateBinary(const std::wstring& filePath, const SignerIdentity& installedSelf) {
+    if (filePath.empty() || fs::isReparsePoint(filePath) || !fs::isRegularFile(filePath)) return false;
+    if (verifyAuthenticodeSignature(filePath) != ERROR_SUCCESS) return false;
+    return isTrustedUpdatePublisher(queryAuthenticodeSigner(filePath), installedSelf);
 }
 
 ApplyResult downloadVerified(const UpdateInfo& info,
@@ -105,7 +219,7 @@ ApplyResult downloadVerified(const UpdateInfo& info,
     StringFromGUID2(id, unique, 40);
     result.folder = fs::join(downloads, std::wstring(L"TailRemote-") + unique);
     CoTaskMemFree(downloads);
-    if (!CreateDirectoryW(result.folder.c_str(), nullptr)) {
+    if (fs::isPathOrAncestorReparsePoint(result.folder) || !CreateDirectoryW(result.folder.c_str(), nullptr)) {
         result.error = "Unable to create a new folder in Downloads.";
         return result;
     }
@@ -121,9 +235,11 @@ ApplyResult downloadVerified(const UpdateInfo& info,
     if (!http::downloadFile(std::wstring(info.url.begin(), info.url.end()), pending, error,
                             L"TailRemote-Adaptive/1.0", 64ULL * 1024 * 1024, 10000, 30000,
                             [&](uint64_t amount, uint64_t total) {
-                                if (total) progress(ApplyStage::Downloading, double(amount) / total);
+                                if (total && progress) progress(ApplyStage::Downloading, double(amount) / total);
                             })) return fail(error.c_str());
-    progress(ApplyStage::Verifying, 1);
+    if (progress) progress(ApplyStage::Verifying, 1);
+    if (fs::isPathOrAncestorReparsePoint(pending) || !fs::isRegularFile(pending))
+        return fail("Downloaded update file is invalid.");
     if (info.sha256.size() != 64 || computeFileSha256(pending) != info.sha256)
         return fail("SHA-256 mismatch. The download was discarded.");
 

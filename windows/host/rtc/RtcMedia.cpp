@@ -20,9 +20,10 @@ VideoPipeline::VideoPipeline(Display display,
                              std::function<void()> onFatalStop,
                              std::function<void(bool)> onCursorEmbedded,
                              std::function<void(const char*)> onCursorShape,
+                             bool hdr,
                              std::function<uint32_t()> pendingVideoPackets)
     : targetBitrate_(std::max(300000, initialBitrate)) {
-    worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile, fitPolicy,
+    worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile, fitPolicy, hdr,
                             onPacket = std::move(onPacket),
                             onBoundsChanged = std::move(onBoundsChanged),
                             onFatalStop = std::move(onFatalStop),
@@ -30,6 +31,7 @@ VideoPipeline::VideoPipeline(Display display,
                             pendingVideoPackets = std::move(pendingVideoPackets),
                             onCursorShape = std::move(onCursorShape)](std::stop_token stop) {
         Display currentDisplay = display;
+        bool hdrFallback = false;
         int consecutiveErrors = 0;
         int consecutiveDesktopSwitches = 0;
         bool lastCursorEmbedded = false;
@@ -118,12 +120,24 @@ VideoPipeline::VideoPipeline(Display display,
 
             SoftwareBridgeRecoveryState bridgeRecovery{};
             auto applyBridgeRecoveryPolicy = [&](Desktop& d) {
+                const uint64_t nowMs = GetTickCount64();
                 if (bridgeRecovery.probedPid != 0 && d.isSoftwareCapture()) {
-                    recordSoftwareBridgeRecoveryFailure(bridgeRecovery);
+                    recordSoftwareBridgeRecoveryFailure(bridgeRecovery, nowMs);
                 }
+                const uint32_t suppressedPid = softwareBridgeSuppressedPid(bridgeRecovery, nowMs);
                 d.setSoftwareBridgeRecoveryPolicy(
                     softwareBridgeProbeIntervalMs(bridgeRecovery),
-                    softwareBridgeSuppressedPid(bridgeRecovery));
+                    suppressedPid,
+                    suppressedPid != 0u ? bridgeRecovery.suppressedUntilMs : 0u);
+            };
+            auto attachEncoderCallback = [&](Encoder& enc, std::atomic_uint64_t& packetCount) {
+                enc.setPacketCallback([stats, &onPacket, &packetCount](const EncodedPacket& p) {
+                    packetCount.fetch_add(1, std::memory_order_relaxed);
+                    if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts));
+                    std::lock_guard lock(stats->mutex);
+                    stats->frames++;
+                    stats->seconds += p.encodeSeconds;
+                });
             };
 
             while (!stop.stop_requested()) {
@@ -143,6 +157,8 @@ VideoPipeline::VideoPipeline(Display display,
             std::string iterErr;
             bool iterFailed = false;
             {
+                std::atomic_uint64_t encoderPackets{0};
+                HardwareEncoderWatchdog encoderWatchdog{};
                 std::unique_ptr<Desktop> desktop;
                 std::unique_ptr<Encoder> encoder;
                 std::string implementation;
@@ -154,14 +170,27 @@ VideoPipeline::VideoPipeline(Display display,
                     const int initFps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
                     const int initRate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                     const auto targetSize = targetSizeFor(*pendingSwitch, initFps);
+                    const bool wantHdr = hdr && !hdrFallback && codec == VideoCodec::H265 && pendingSwitch->hdr;
                     std::string switchErr;
-                    desktop = Desktop::create(*pendingSwitch, &switchErr, targetSize.width, targetSize.height);
+                    desktop = Desktop::create(*pendingSwitch, &switchErr, targetSize.width, targetSize.height, wantHdr);
                     if (desktop) {
                         encoder = desktop->texture()
                             ? selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
-                                            initFps, initRate, implementation, failed, &switchErr, h264Profile)
+                                            initFps, initRate, implementation, failed, &switchErr, h264Profile, desktop->isHdrOutput())
                             : selectNv12Encoder(desktop->width(), desktop->height(), codec,
                                                 initFps, initRate, implementation, failed, &switchErr, h264Profile);
+                        if (!encoder && desktop->isHdrOutput()) {
+                            hdrFallback = true;
+                            failed.clear();
+                            desktop = Desktop::create(*pendingSwitch, &switchErr, targetSize.width, targetSize.height, false);
+                            if (desktop) {
+                                encoder = desktop->texture()
+                                    ? selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
+                                                    initFps, initRate, implementation, failed, &switchErr, h264Profile, false)
+                                    : selectNv12Encoder(desktop->width(), desktop->height(), codec,
+                                                        initFps, initRate, implementation, failed, &switchErr, h264Profile);
+                            }
+                        }
                     }
                     if (!desktop || !encoder) {
                         if (!desktop && checkThreadInputDesktop().mismatch) {
@@ -187,10 +216,15 @@ VideoPipeline::VideoPipeline(Display display,
                     }
                     appliedBitrate = initRate;
                     encoderForCpuInput = (desktop->texture() == nullptr);
+                    encoderPackets.store(0, std::memory_order_release);
+                    encoderWatchdog.reset(isHardwareEncoderImplementation(implementation));
+                    attachEncoderCallback(*encoder, encoderPackets);
                     {
                         std::lock_guard lk(switchMutex_);
                         if (cancelledSeq_ >= pendingSeq) {
                             encoder.reset();
+                            encoderPackets.store(0, std::memory_order_release);
+                            encoderWatchdog.reset(false);
                             desktop.reset();
                             continue;
                         }
@@ -205,6 +239,7 @@ VideoPipeline::VideoPipeline(Display display,
                         stats->backend = implementation;
                         stats->width = desktop->width();
                         stats->height = desktop->height();
+                        stats->hdr = desktop->isHdrOutput();
                         stats->targetBitrate = appliedBitrate;
                         stats->error.clear();
                     }
@@ -214,7 +249,8 @@ VideoPipeline::VideoPipeline(Display display,
                 } else {
                     const int initFps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
                     const auto targetSize = targetSizeFor(currentDisplay, initFps);
-                    desktop = Desktop::create(currentDisplay, &iterErr, targetSize.width, targetSize.height);
+                    const bool wantHdr = hdr && !hdrFallback && codec == VideoCodec::H265 && currentDisplay.hdr;
+                    desktop = Desktop::create(currentDisplay, &iterErr, targetSize.width, targetSize.height, wantHdr);
                     if (!desktop) {
                         iterFailed = true;
                     } else {
@@ -228,6 +264,7 @@ VideoPipeline::VideoPipeline(Display display,
                         std::lock_guard lock(stats->mutex);
                         stats->capture = lastCaptureMode;
                         stats->colorConvert = desktop->colorConvertMode();
+                        stats->hdr = desktop->isHdrOutput();
                     }
 
                     bool valid = false;
@@ -347,29 +384,40 @@ VideoPipeline::VideoPipeline(Display display,
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
                             if (encoder && (encoder->needsFpsReopen(fps, rate) || encoderForCpuInput != desktop->isSoftwareCapture())) {
                                 encoder.reset();
+                                encoderPackets.store(0, std::memory_order_release);
+                                encoderWatchdog.reset(false);
                                 failed.clear();
                             }
-                            auto encStart = std::chrono::steady_clock::now();
                             std::string encErr;
                             bool encOk = true;
                             if (!encoder) {
                                 encoder = desktop->texture()
                                     ? selectEncoder(desktop->texture(), currentDisplay.vendor, codec,
-                                                    fps, rate, implementation, failed, &encErr, h264Profile)
+                                                    fps, rate, implementation, failed, &encErr, h264Profile, desktop->isHdrOutput())
                                     : selectNv12Encoder(desktop->width(), desktop->height(), codec,
                                                         fps, rate, implementation, failed, &encErr, h264Profile);
+                                if (!encoder && desktop->isHdrOutput()) {
+                                    hdrFallback = true;
+                                    recreateRequested = true;
+                                    break;
+                                }
                                 if (!encoder) {
                                     encOk = false;
                                 } else {
                                     appliedBitrate = rate;
                                     encoderForCpuInput = (desktop->texture() == nullptr);
+                                    encoderPackets.store(0, std::memory_order_release);
+                                    encoderWatchdog.reset(isHardwareEncoderImplementation(implementation));
+                                    attachEncoderCallback(*encoder, encoderPackets);
                                     key = true;
                                     std::lock_guard lock(stats->mutex);
                                     stats->backend = implementation;
                                     stats->width = desktop->width();
                                     stats->height = desktop->height();
+                                    stats->hdr = desktop->isHdrOutput();
                                     stats->targetBitrate = rate;
                                     stats->error.clear();
+                                    stats->errorCode.clear();
                                 }
                             } else if (appliedBitrate != rate) {
                                 encoder->setBitrate(rate);
@@ -395,30 +443,41 @@ VideoPipeline::VideoPipeline(Display display,
                                 }
                                 const uint32_t rtpTs90k = static_cast<uint32_t>((static_cast<uint64_t>(pacedTsUs) * 90ULL) / 1000ULL);
                                 const bool isStaticSettle = !changed && !key;
-                                auto onEncoded = [&](const EncodedPacket& p) {
-                                    if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts));
-                                    std::lock_guard lock(stats->mutex);
-                                    stats->targetBitrate = appliedBitrate;
-                                    stats->frames++;
-                                    stats->seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - encStart).count();
-                                };
                                 encOk = desktop->texture()
-                                    ? encoder->encode(desktop->texture(), rtpTs90k, key, onEncoded, &encErr, isStaticSettle)
-                                    : encoder->encodeNv12(desktop->nv12Data(), rtpTs90k, key, onEncoded, &encErr, isStaticSettle);
+                                    ? encoder->encode(desktop->texture(), rtpTs90k, key, &encErr, isStaticSettle)
+                                    : encoder->encodeNv12(desktop->nv12Data(), rtpTs90k, key, &encErr, isStaticSettle);
+                                if (encOk) {
+                                    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - epoch).count();
+                                    if (encoderWatchdog.recordSubmitAndCheckStalled(
+                                            nowMs, encoderPackets.load(std::memory_order_acquire))) {
+                                        encOk = false;
+                                        encErr = "Hardware encoder produced no output (" + implementation + ")";
+                                    }
+                                }
                             }
 
                             if (encOk) {
                                 lastSent = now;
                                 if (!changed && settleRemaining > 0) --settleRemaining;
                                 encoded = true;
+                                if (consecutiveErrors > 0) {
+                                    consecutiveErrors = 0;
+                                    std::lock_guard lock(stats->mutex);
+                                    stats->error.clear();
+                                    stats->errorCode.clear();
+                                }
                             } else {
                                 {
                                     std::lock_guard lock(stats->mutex);
                                     stats->error = encErr;
+                                    stats->errorCode.clear();
                                 }
                                 if (encoder) {
+                                    invalidateEncoderCache(implementation);
                                     failed.push_back(implementation);
                                     encoder.reset();
+                                    encoderPackets.store(0, std::memory_order_release);
+                                    encoderWatchdog.reset(false);
                                     stats->forceKeyFrame.store(true, std::memory_order_release);
                                 } else {
                                     iterErr = encErr;
@@ -470,8 +529,10 @@ VideoPipeline::VideoPipeline(Display display,
                 if (iterFailed) {
                     if (checkThreadInputDesktop().mismatch) return ThreadExit::DesktopSwitch;
                     ++consecutiveErrors;
+                    const char* errCode = resolveCaptureErrorCode(isCurrentProcessSessionLocked());
                     std::lock_guard lock(stats->mutex);
                     stats->error = iterErr.empty() ? "Windows capture failed" : iterErr;
+                    stats->errorCode = errCode;
                 }
                 if (stop.stop_requested()) return ThreadExit::Stop;
                 if (switchRequested) {

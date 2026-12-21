@@ -1,6 +1,7 @@
 #pragma once
 #include "Model.h"
 #include "I18n.h"
+#include "RenderTargetPolicy.h"
 #include "updater/Updater.h"
 #include "VirtualDisplay.h"
 #include <windowsx.h>
@@ -48,9 +49,9 @@ constexpr wchar_t vddClass[] = L"TailRemote.VddDialog";
 constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_APP + 3, directDone = WM_APP + 4,
                updateChecked = WM_APP + 5, updateStageMsg = WM_APP + 6, updateApplied = WM_APP + 7,
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
-               vddActionDone = WM_APP + 11, triggerManualUpdateCheck = WM_APP + 20,
+               triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23;
+               wakeDone = WM_APP + 23, triggerVddGuide = WM_APP + 24;
 
 enum ID {
     QR = 10,
@@ -91,6 +92,7 @@ struct ThemeState {
     ComPtr<ID2D1Factory> d2dFactory;
     ComPtr<ID2D1DCRenderTarget> d2dRT;
     ComPtr<ID2D1HwndRenderTarget> hwndRT;
+    PanelRenderTargetPolicy renderTargetPolicy{};
     ID2D1RenderTarget *drawingTarget() const {
         return drawingPanel ? static_cast<ID2D1RenderTarget *>(hwndRT.Get()) : d2dRT.Get();
     }
@@ -119,7 +121,7 @@ struct DialogState {
     bool portApplying = false;
 
     std::optional<tv::updater::UpdateInfo> activeUpdateInfo;
-    bool updateCheckBusy = false, updateApplyBusy = false;
+    bool updateCheckBusy = false, updateApplyBusy = false, updatePromptOpen = false;
     float updateSpinAngle = 0.0f;
 
     HWND vddWindow = nullptr, vddStatusLbl = nullptr, vddInstallBtn = nullptr, vddCancelBtn = nullptr;
@@ -190,8 +192,7 @@ void openPortPopover();
 void applyPortFromPopover();
 LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b);
 void openVddDialog();
-void triggerVirtualDisplayAction();
 void startUpdateCheck(bool manual);
-void startUpdateInstall();
+void promptAvailableUpdate();
 
 } // namespace panel_ui

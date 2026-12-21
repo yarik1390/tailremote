@@ -532,7 +532,7 @@ void render(bool forceLayout) {
         invalidateControl(FooterVersion);
     }
 
-    if (model.updateState == "verifying" || model.updateState == "installing") {
+    if (model.updateState == "verifying") {
         SetTimer(window, 8, 30, nullptr);
     } else {
         KillTimer(window, 8);
@@ -549,8 +549,6 @@ void render(bool forceLayout) {
         footerTip = T(tv::i18n::Key::UpdateDownloading);
     } else if (model.updateState == "verifying") {
         footerTip = T(tv::i18n::Key::UpdateVerifying);
-    } else if (model.updateState == "installing") {
-        footerTip = T(tv::i18n::Key::UpdateInstalling);
     } else {
         footerTip = T(tv::i18n::Key::UpdateCheckMenu);
     }

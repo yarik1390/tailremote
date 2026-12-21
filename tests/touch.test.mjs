@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installTouchInput, trackpadGain } from '../web/input-touch.js';
+import { installTouchInput, mouseGain } from '../web/input-touch.js';
 import { createZoom, createDesktopView } from '../web/zoom.js';
 
 function createFakeClock() {
@@ -72,7 +72,7 @@ function createTouchHarness({
   videoWidth = 1600,
   videoHeight = 900,
   dpr = 2,
-  initialMode = 'trackpad',
+  initialMode = 'mouse',
   touchViewer = true,
   initialPos = { x: 0.5, y: 0.5 },
 } = {}) {
@@ -81,6 +81,25 @@ function createTouchHarness({
   const videoListeners = new Map();
   const softKbListeners = new Map();
   let resizeCallback = null;
+  let nextRaf = 1;
+  let frameTime = 0;
+  const animations = new Map();
+  globalThis.requestAnimationFrame = (fn) => {
+    const id = nextRaf++;
+    animations.set(id, fn);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => animations.delete(id);
+  function stepFrame() {
+    frameTime += 1000 / 60;
+    const callbacks = [...animations.values()];
+    animations.clear();
+    for (const fn of callbacks) fn(frameTime);
+  }
+  function finishAnimations() {
+    for (let i = 0; i < 120 && animations.size; i++) stepFrame();
+    assert.equal(animations.size, 0, 'animation should stop within two seconds');
+  }
 
   const add = (map, type, fn) => {
     if (!map.has(type)) map.set(type, new Set());
@@ -100,6 +119,7 @@ function createTouchHarness({
   };
   globalThis.document = {
     activeElement: null,
+    body: { classList: { contains: (name) => touchViewer && name === 'touch-mode' } },
     getElementById: () => null,
     addEventListener() {},
     removeEventListener() {},
@@ -178,6 +198,7 @@ function createTouchHarness({
     modifiers: () => 0,
     pointAt,
     pointer,
+    commitTap: (tap, emitTap) => emitTap(tap),
     send: (msg) => sent.push(msg),
     transmit: (msg) => sent.push(msg),
     emitKey() {},
@@ -195,6 +216,7 @@ function createTouchHarness({
     emit(stageListeners, type, {
       type,
       targetTouches,
+      cancelable: true,
       preventDefault() { prevented = true; },
     });
     return { prevented };
@@ -214,6 +236,8 @@ function createTouchHarness({
     pointerEvents,
     sent,
     dispatchTouch,
+    stepFrame,
+    finishAnimations,
     setStageRect,
     setMode(next) { curMode = next; },
   };
@@ -229,7 +253,7 @@ test('two-finger deadzone ignores motion below 12px', () => {
 });
 
 test('two-finger pinch locks on spread and maintains focal stability', () => {
-  const h = createTouchHarness({ initialMode: 'trackpad', initialPos: { x: 0.98, y: 0.5 } });
+  const h = createTouchHarness({ initialMode: 'mouse', initialPos: { x: 0.98, y: 0.5 } });
   const p0 = [150, 400];
   const p1 = [250, 400];
   const midStart = { x: 200, y: 400 };
@@ -238,8 +262,11 @@ test('two-finger pinch locks on spread and maintains focal stability', () => {
   const focalV = (midStart.y - f0.top) / f0.height;
 
   h.dispatchTouch('touchstart', [p0, p1]);
-  // Spread by 100px (span 100 -> 200) with zero midpoint travel
-  h.dispatchTouch('touchmove', [[100, 400], [300, 400]]);
+  // The span at gesture lock becomes the baseline so crossing the deadzone cannot jump.
+  h.dispatchTouch('touchmove', [[140, 400], [260, 400]]);
+  assert.equal(h.zoom.scale, 1);
+  h.dispatchTouch('touchmove', [[80, 400], [320, 400]]);
+  assert.equal(h.zoom.selectedPixelRatio, null, 'pinching to 1:1 must stay in smooth mode');
   assert.ok(h.zoom.scale > 1.9, `expected scale ~2, got ${h.zoom.scale}`);
   assert.equal(h.sent.filter((m) => m.type === 'wheel').length, 0);
 
@@ -254,7 +281,7 @@ test('two-finger pinch locks on spread and maintains focal stability', () => {
   assert.ok(h.state.pos.x >= leftBound - 1e-9 && h.state.pos.x <= rightBound + 1e-9);
 
   // Subsequent parallel translation stays locked in pinch mode (no wheel emitted)
-  h.dispatchTouch('touchmove', [[120, 420], [320, 420]]);
+  h.dispatchTouch('touchmove', [[100, 420], [340, 420]]);
   assert.equal(h.sent.filter((m) => m.type === 'wheel').length, 0);
 
   // Ending pinch emits pointer move and no click
@@ -265,7 +292,7 @@ test('two-finger pinch locks on spread and maintains focal stability', () => {
 });
 
 test('two-finger scroll locks on parallel travel with inverted wheel deltas', () => {
-  const h = createTouchHarness({ initialMode: 'trackpad' });
+  const h = createTouchHarness({ initialMode: 'mouse' });
   h.dispatchTouch('touchstart', [[150, 400], [250, 400]]);
   // Parallel move right +10, down +20 (totalSpread = 0, totalTravel > 12)
   h.dispatchTouch('touchmove', [[160, 420], [260, 420]]);
@@ -285,7 +312,7 @@ test('two-finger scroll locks on parallel travel with inverted wheel deltas', ()
 });
 
 test('three-finger pan moves zoomed frame and clamps cursor on touchend', () => {
-  const h = createTouchHarness({ initialMode: 'trackpad', initialPos: { x: 0.5, y: 0.5 } });
+  const h = createTouchHarness({ initialMode: 'mouse', initialPos: { x: 0.5, y: 0.5 } });
   h.zoom.zoomAt(2.5, { x: 200, y: 400 });
   const beforeLeft = h.zoom.frame.left;
 
@@ -298,8 +325,8 @@ test('three-finger pan moves zoomed frame and clamps cursor on touchend', () => 
   assert.deepEqual(h.pointerEvents.slice(beforeEnd).map((e) => e.action), ['move']);
 });
 
-test('zoomed trackpad edge movement auto-pans viewport', () => {
-  const h = createTouchHarness({ initialMode: 'trackpad', initialPos: { x: 0.5, y: 0.5 } });
+test('zoomed mouse edge movement auto-pans viewport', () => {
+  const h = createTouchHarness({ initialMode: 'mouse', initialPos: { x: 0.5, y: 0.5 } });
   h.zoom.zoomAt(3, { x: 200, y: 400 });
   const initialLeft = h.zoom.frame.left;
 
@@ -310,10 +337,10 @@ test('zoomed trackpad edge movement auto-pans viewport', () => {
   h.dispatchTouch('touchend', []);
 });
 
-test('trackpad tap, move, and 480ms long-press drag', () => {
+test('mouse tap, move, and 480ms long-press drag', () => {
   const clock = createFakeClock();
   try {
-    const h = createTouchHarness({ initialMode: 'trackpad', initialPos: { x: 0.5, y: 0.5 } });
+    const h = createTouchHarness({ initialMode: 'mouse', initialPos: { x: 0.5, y: 0.5 } });
 
     // Short tap -> move on start, down+up button 0 on end
     h.dispatchTouch('touchstart', [[200, 400]]);
@@ -358,34 +385,84 @@ test('trackpad tap, move, and 480ms long-press drag', () => {
   }
 });
 
-test('direct mode tap and drag emit expected pointer transitions', () => {
+test('direct tap waits for thumb zoom, while a 380ms hold starts a remote drag', (t) => {
+  const clock = createFakeClock();
+  t.after(clock.restore);
   const h = createTouchHarness({ initialMode: 'direct' });
-  const f = h.zoom.frame;
-  const cx = f.left + f.width * 0.25;
-  const cy = f.top + f.height * 0.5;
-
-  // Direct tap
-  h.dispatchTouch('touchstart', [[cx, cy]]);
-  assert.equal(h.pointerEvents.length, 0);
+  const point = [100, 400];
+  h.dispatchTouch('touchstart', [point]);
   h.dispatchTouch('touchend', []);
-  assert.deepEqual(h.pointerEvents.map((e) => [e.action, e.button]), [['down', 0], ['up', 0]]);
-  assert.ok(Math.abs(h.state.pos.x - 0.25) < 1e-6);
+  clock.advance(149);
+  assert.equal(h.pointerEvents.length, 0);
+  clock.advance(1);
+  assert.deepEqual(h.pointerEvents.map((e) => [e.action, e.button]), [['move', 0], ['down', 0], ['up', 0]]);
+  assert.equal(h.state.pos.x, 0.25);
 
-  // Direct drag
   h.pointerEvents.length = 0;
-  h.dispatchTouch('touchstart', [[cx, cy]]);
-  h.dispatchTouch('touchmove', [[cx + 20, cy + 10]]);
+  h.dispatchTouch('touchstart', [point]);
+  clock.advance(379);
+  assert.equal(h.state.buttons, 0);
+  clock.advance(1);
   assert.equal(h.state.buttons, 1);
+  h.dispatchTouch('touchmove', [[120, 410]]);
   h.dispatchTouch('touchend', []);
   assert.equal(h.state.buttons, 0);
   assert.deepEqual(
     h.pointerEvents.map((e) => [e.action, e.button]),
-    [['down', 0], ['move', 0], ['up', 0]],
+    [['move', 0], ['down', 0], ['move', 0], ['up', 0]],
   );
 });
 
+test('direct double tap and slide zooms without sending the pending click', (t) => {
+  const clock = createFakeClock();
+  t.after(clock.restore);
+  const h = createTouchHarness({ initialMode: 'direct' });
+  h.zoom.setPixelRatio(1);
+  assert.equal(h.zoom.scale, 2);
+  h.dispatchTouch('touchstart', [[200, 400]]);
+  h.dispatchTouch('touchend', []);
+  clock.advance(100);
+  h.dispatchTouch('touchstart', [[200, 400]]);
+  h.dispatchTouch('touchmove', [[200, 390]]);
+  h.dispatchTouch('touchmove', [[200, 190]]);
+  assert.ok(h.zoom.scale < 1 && h.zoom.scale >= 0.8);
+  h.dispatchTouch('touchend', []);
+  h.finishAnimations();
+  clock.advance(500);
+  assert.equal(h.zoom.scale, 1);
+  assert.equal(h.zoom.selectedPixelRatio, 0);
+  assert.deepEqual(h.pointerEvents, []);
+});
+
+test('elastic direct pan settles to the touch margin without losing pixel alignment', () => {
+  const h = createTouchHarness({ initialMode: 'direct' });
+  h.zoom.setPixelRatio(1);
+  h.dispatchTouch('touchstart', [[100, 400]]);
+  h.dispatchTouch('touchmove', [[390, 400]]);
+  assert.equal(h.zoom.isOutOfBounds(), true);
+  h.dispatchTouch('touchend', []);
+  h.finishAnimations();
+  assert.equal(h.zoom.frame.left, 36);
+  assert.equal(h.zoom.isOutOfBounds(), false);
+  assert.equal(h.zoom.selectedPixelRatio, 1);
+  assert.deepEqual(h.pointerEvents, []);
+});
+
+test('switching to Fit stops the spring and clears pixel scaling', () => {
+  const h = createTouchHarness({ initialMode: 'direct' });
+  h.zoom.setPixelRatio(2);
+  h.zoom.panBy(1000, 0, true);
+  assert.equal(h.zoom.settle(), true);
+  h.stepFrame();
+  h.zoom.setPixelRatio(0);
+  h.finishAnimations();
+  assert.equal(h.zoom.selectedPixelRatio, 0);
+  assert.equal(h.zoom.frame.left, 0);
+  assert.equal(h.zoom.frame.width, 400);
+});
+
 test('two-finger tap emits right click (button = 2)', () => {
-  const h = createTouchHarness({ initialMode: 'trackpad' });
+  const h = createTouchHarness({ initialMode: 'mouse' });
   h.dispatchTouch('touchstart', [[160, 400], [240, 400]]);
   h.dispatchTouch('touchend', []);
   assert.deepEqual(
@@ -402,6 +479,7 @@ test('touchcancel mid-drag releases button with zero stuck buttons', () => {
     const h = createTouchHarness({ initialMode: 'direct' });
     const f = h.zoom.frame;
     h.dispatchTouch('touchstart', [[f.left + 40, f.top + 40]]);
+    clock.advance(380);
     h.dispatchTouch('touchmove', [[f.left + 70, f.top + 40]]);
     assert.equal(h.state.buttons, 1);
     assert.equal(h.touch.isTouchGestureActive(), true);
@@ -411,8 +489,8 @@ test('touchcancel mid-drag releases button with zero stuck buttons', () => {
     assert.equal(h.touch.isTouchGestureActive(), false);
     assert.equal(h.pointerEvents.at(-1).action, 'up');
 
-    // Trackpad long-press drag interrupted by touchcancel
-    h.setMode('trackpad');
+    // Mouse long-press drag interrupted by touchcancel
+    h.setMode('mouse');
     h.pointerEvents.length = 0;
     h.dispatchTouch('touchstart', [[200, 400]]);
     clock.advance(480);
@@ -427,8 +505,9 @@ test('touchcancel mid-drag releases button with zero stuck buttons', () => {
 
 test('2->1 finger lift mid-pinch and mid-scroll causes no accidental click or drag', () => {
   // Mid-pinch
-  const h = createTouchHarness({ initialMode: 'trackpad' });
+  const h = createTouchHarness({ initialMode: 'mouse' });
   h.dispatchTouch('touchstart', [[150, 400], [250, 400]]);
+  h.dispatchTouch('touchmove', [[144, 400], [256, 400]]);
   h.dispatchTouch('touchmove', [[110, 400], [290, 400]]);
   assert.ok(h.zoom.scale > 1.5);
   // Lift one finger -> still 1 touch remaining
@@ -458,9 +537,11 @@ test('2->1 finger lift mid-pinch and mid-scroll causes no accidental click or dr
 });
 
 test('viewport resize mid-gesture keeps pinch and cursor clamping safe', () => {
-  const h = createTouchHarness({ initialMode: 'trackpad', initialPos: { x: 0.9, y: 0.5 } });
+  const h = createTouchHarness({ initialMode: 'mouse', initialPos: { x: 0.9, y: 0.5 } });
   h.dispatchTouch('touchstart', [[150, 400], [250, 400]]);
+  h.dispatchTouch('touchmove', [[140, 400], [260, 400]]);
   h.dispatchTouch('touchmove', [[100, 400], [300, 400]]);
+  assert.ok(h.zoom.isZoomed);
   // Rotate viewport mid-pinch (400x800 -> 800x400)
   h.setStageRect({ left: 0, top: 0, width: 800, height: 400 });
   h.dispatchTouch('touchmove', [[80, 200], [320, 200]]);
@@ -473,11 +554,15 @@ test('viewport resize mid-gesture keeps pinch and cursor clamping safe', () => {
   assert.equal(h.state.buttons, 0);
 });
 
-test('trackpadGain scales monotonically with frame width and step size', () => {
-  assert.equal(trackpadGain(NaN, 10), 1);
-  assert.equal(trackpadGain(1000, 2), 1);
-  assert.ok(trackpadGain(1200, 12) > trackpadGain(500, 12));
-  assert.ok(trackpadGain(1200, 12) > trackpadGain(1200, 5));
+test('mouseGain varies with frame width and velocity and caps fast swipes', () => {
+  assert.equal(mouseGain(NaN, 10), 1);
+  assert.equal(mouseGain(1200, NaN), 1);
+  assert.equal(mouseGain(390, 0.14), 1);
+  assert.equal(mouseGain(1200, 0.14), 1.5);
+  assert.ok(mouseGain(1200, 0.5) > mouseGain(500, 0.5));
+  assert.ok(mouseGain(1200, 1) > mouseGain(1200, 0.5));
+  assert.equal(mouseGain(1200, 1.1), 2.3);
+  assert.equal(mouseGain(1600, 20), 2.3);
 });
 
 test('createDesktopView handles fit vs actual pixel scaling and scroll offsets', () => {

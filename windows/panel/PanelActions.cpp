@@ -560,11 +560,9 @@ void activate(int id) {
         return;
     }
     case FooterVersion: {
-        const bool isInFlight = dialogs.updateApplyBusy || model.updateState == "downloading" ||
-                                model.updateState == "verifying" || model.updateState == "installing";
-        if (isInFlight) return;
+        if (dialogs.updateApplyBusy || dialogs.updateCheckBusy || dialogs.updatePromptOpen) return;
         if (model.updateState == "available" || model.updateState == "error") {
-            startUpdateInstall();
+            promptAvailableUpdate();
         } else {
             startUpdateCheck(true);
         }

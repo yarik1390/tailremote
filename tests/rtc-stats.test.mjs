@@ -11,17 +11,14 @@ globalThis.document ??= {
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
 globalThis.sessionStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
 
-const sessionMod = await import('../web/session.js');
 const {
   summarizeRtcStats,
-  recordRtcStats,
-  snapshotRtcStats,
   isHevcDecodeFailure,
   createHevcFallbackTracker,
   readInboundVideoDiag,
   initSession,
-} = sessionMod;
-const { createWeakNetworkDetector, resolveSlowConnectActions, videoStats, initOverlay } = await import('../web/overlay.js');
+} = await import('../web/session.js');
+const { createWeakNetworkDetector, resolveSlowConnectActions, resolveHostCaptureCause, videoStats, initOverlay } = await import('../web/overlay.js');
 
 const { formatBitrate } = await import('../web/panels.js');
 
@@ -48,7 +45,7 @@ test('show low bitrates without rounding active video down to zero Mbps', () => 
   assert.equal(formatBitrate(-2), '');
 });
 
-test('summarizeRtcStats formats succeeded pair and video counters', () => {
+test('summarizeRtcStats formats succeeded pair and redacts IP addresses and ports', () => {
   const report = new Map([
     ['in-v', { type: 'inbound-rtp', kind: 'video', bytesReceived: 452100, framesDecoded: 120 }],
     ['tr', { type: 'transport', selectedCandidatePairId: 'cp1' }],
@@ -85,7 +82,12 @@ test('summarizeRtcStats handles empty report without candidates', () => {
   assert.equal(summarizeRtcStats(null), null);
 });
 
-test('snapshotRtcStats reads fresh stats and falls back to cached stats on closed or slow pc', async () => {
+test('snapshotRtcStats reads fresh stats and falls back to cached stats on closed or slow pc', async (t) => {
+  t.mock.method(document, 'getElementById', () => ({ addEventListener() {} }));
+  const previous = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = undefined;
+  t.after(() => { globalThis.BroadcastChannel = previous; });
+  const { recordRtcStats, snapshotRtcStats } = initSession({});
   const cached = new Map([
     ['cp1', { type: 'candidate-pair', state: 'failed', localCandidateId: 'lc1', remoteCandidateId: 'rc1' }],
     ['lc1', { type: 'local-candidate', candidateType: 'host', protocol: 'udp' }],
@@ -266,6 +268,18 @@ test('readInboundVideoDiag reads framesDecoded, framesReceived, packetsReceived,
   });
 });
 
+test('resolveHostCaptureCause maps session-locked and ignores unrelated status', () => {
+  const cause = resolveHostCaptureCause({
+    lastSessionErrorCode: 'session-locked',
+    lastSessionError: 'BitBlt desktop (HRESULT 0x80070006)',
+  });
+  assert.equal(cause?.code, 'session-locked');
+  assert.match(cause?.message || '', /locked/i);
+  assert.equal(cause?.rawError, 'BitBlt desktop (HRESULT 0x80070006)');
+  assert.equal(resolveHostCaptureCause({ lastSessionError: 'BitBlt desktop (HRESULT 0x80070006)' }), null);
+  assert.equal(resolveHostCaptureCause(null), null);
+});
+
 test('resolveSlowConnectActions offers Data Saver on slow connect and H.264 only on non-H.264 decode stall', () => {
   assert.deepEqual(resolveSlowConnectActions({ ice: 'checking', pkts: 0, decoded: 0, dataSaver: false }), {
     showDataSaver: true,
@@ -323,6 +337,7 @@ async function checkForeground(t, touchViewer) {
     play: () => Promise.resolve(),
     pause() {},
     focus() {},
+    querySelector: () => null,
     addEventListener() {},
     removeEventListener() {},
   });
@@ -344,6 +359,7 @@ async function checkForeground(t, touchViewer) {
   const paints = [];
   globalThis.requestAnimationFrame = (fn) => paints.push(fn);
 
+  let session, inputChannel, request;
   let offerCalls = 0;
   const sentRaw = [];
   const frameReadings = [undefined, null, 10, 15, 15, 15, 0, 0];
@@ -357,14 +373,16 @@ async function checkForeground(t, touchViewer) {
       this.closed = false;
       activePc = this;
     }
-    createDataChannel() {
-      return {
+    createDataChannel(label) {
+      const channel = {
         readyState: 'open',
         bufferedAmount: 0,
         send: (msg) => sentRaw.push(msg),
         addEventListener() {},
         close() {},
       };
+      if (label === 'input') inputChannel = channel;
+      return channel;
     }
     addTransceiver() {
       return { setCodecPreferences() {} };
@@ -413,24 +431,22 @@ async function checkForeground(t, touchViewer) {
   globalThis.RTCRtpReceiver = { getCapabilities: () => ({ codecs: [] }) };
   globalThis.screen = { width: 1920, height: 1080 };
   globalThis.BroadcastChannel = undefined;
-  globalThis.fetch = async (url) => {
-    if (String(url).includes('/api/offer')) offerCalls++;
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ sessionID: `sess-${offerCalls}`, sdp: 'v=0\r\n' }),
-      json: async () => ({ sessionID: `sess-${offerCalls}`, sdp: 'v=0\r\n' }),
-    };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/api/offer')) {
+      offerCalls++;
+      request = JSON.parse(init.body);
+    }
+    return new Response(JSON.stringify({ sessionID: 'sess-' + offerCalls, sdp: 'v=0\r\n', qualityRevisions: true }));
   };
 
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   try {
-    initOverlay({
+    const overlay = initOverlay({
       getHost: () => ({ name: 'TestHost', codecs: ['H264'] }),
-      getPrefs: () => ({ fps: 60, audio: false, codec: 'H264', dataSaver: false }),
+      getPrefs: () => ({ fps: 60, audio: false, codec: 'H264', profile: 'smart', adaptive: true, bitrate: 35, resolution: 720 }),
       getPanels: () => ({ refreshUpdate() {}, closePanel() {} }),
       getTransfer: () => ({ resetSession() {}, showToast() {}, hasActionToast: () => false }),
-      getCurrent: () => sessionMod.current,
+      getCurrent: () => session.current,
       getConnStates: () => ({ ice: 'connected', conn: 'connected' }),
       getRtcStats: () => null,
       refreshRtcStats: async () => null,
@@ -439,11 +455,12 @@ async function checkForeground(t, touchViewer) {
       reveal: () => {},
       load: async () => {},
     });
-    initSession({
+    session = initSession({
+      overlay,
       touchViewer,
       getHost: () => ({ name: 'TestHost', codecs: ['H264'] }),
       getDisplay: () => ({ id: 'disp-1', pixelWidth: 1920, pixelHeight: 1080 }),
-      getPrefs: () => ({ fps: 60, audio: false, codec: 'H264', dataSaver: false }),
+      getPrefs: () => ({ fps: 60, audio: false, codec: 'H264', profile: 'smart', adaptive: true, bitrate: 35, resolution: 720 }),
       refreshSound: () => {},
       scheduleHide: () => {},
       onFirstFrame: () => {},
@@ -452,8 +469,18 @@ async function checkForeground(t, touchViewer) {
       getTransfer: () => ({ resetSession() {}, showToast() {}, hasActionToast: () => false }),
     });
 
-    await sessionMod.connect();
+    await session.connect();
     assert.equal(offerCalls, 1);
+
+    assert.equal(request.maxBitrateMbps, 3);
+    assert.deepEqual(session.current.offerMaxSize, { maxWidth: 1280, maxHeight: 720 });
+    assert.equal(request.maxWidth, 1280);
+    assert.equal(request.maxHeight, 720);
+    assert.equal(session.current.qualityRevision, 0);
+    assert.ok(request.clientId);
+    assert.equal(inputChannel.binaryType, 'arraybuffer');
+    await inputChannel.onmessage({ data: new Uint8Array([0x11, 4, 110, 111, 110, 101]).buffer });
+    assert.equal(getEl('stage').style.cursor, 'none');
 
     const video = getEl('screen');
     const markSessionActive = () => {
@@ -521,7 +548,7 @@ async function checkForeground(t, touchViewer) {
       t.mock.timers.tick(1200);
       await flush();
       assert.equal(reads, 5);
-      sessionMod.setSuppressAutoReconnect(true);
+      session.setSuppressAutoReconnect(true);
       last.resolve(sample(11));
       await flush();
       assert.equal(offerCalls, 1);
@@ -560,7 +587,7 @@ async function checkForeground(t, touchViewer) {
     await flush();
     assert.equal(offerCalls, 3);
   } finally {
-    sessionMod.stopSession?.();
+    session?.stopSession();
     t.mock.timers.reset();
     globalThis.document = prevDoc;
     globalThis.window = prevWin;

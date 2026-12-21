@@ -1,12 +1,18 @@
+#include "media/TimerResolution.h"
 #include "media/WgcTrayBridge.h"
 #include "cli/Cli.h"
+#include "Firewall.h"
 #include "Host.h"
 #include "I18n.h"
+#include "Json.h"
 #include "Service.h"
+#include "SettingsStore.h"
 #include "Tailnet.h"
+#include "transfer/Transfer.h"
 #include "VirtualDisplay.h"
 #include "WinFs.h"
 #include <windows.h>
+#include "HttpClient.h"
 #include <objbase.h>
 #include <shellapi.h>
 #include <roapi.h>
@@ -144,12 +150,11 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (msg == tray && l == WM_LBUTTONUP) { panel(); return 0; }
     if (msg == tray && l == WM_RBUTTONUP) {
         auto lang = tv::resolvedLanguage();
-        auto updateLabel = tv::i18n::tr(lang, tv::i18n::Key::UpdateCheckMenu);
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, 1, tv::i18n::tr(lang, tv::i18n::Key::TrayOpen).c_str());
-        if (!updateLabel.empty()) {
-            AppendMenuW(menu, MF_STRING, 3, updateLabel.c_str());
-        }
+        if (!tv::vdd::isDriverInstalled())
+            AppendMenuW(menu, MF_STRING, 4, tv::i18n::tr(lang, tv::i18n::Key::VddAddMenu).c_str());
+        AppendMenuW(menu, MF_STRING, 3, tv::i18n::tr(lang, tv::i18n::Key::UpdateCheckMenu).c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 2, tv::i18n::tr(lang, tv::i18n::Key::TrayQuit).c_str());
         POINT pt{}; GetCursorPos(&pt); SetForegroundWindow(window);
@@ -157,6 +162,7 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         DestroyMenu(menu);
         if (choice == 1) panel();
         if (choice == 3) panel(L"--check-updates");
+        if (choice == 4) panel(L"--show-vdd-guide");
         if (choice == 2 && IsWindow(window)) DestroyWindow(window);
         return 0;
     }
@@ -174,6 +180,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     {
         int wargc = 0;
         if (LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
+            if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--read-clipboard-files") {
+                LocalFree(wargv);
+                return tv::Transfer::runReadClipboardFilesHelper();
+            }
             if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--setup") {
                 LocalFree(wargv);
                 return installer::runInstaller(instance, show);
@@ -188,6 +198,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
                 LocalFree(wargv);
                 return tv::vdd::runInstallVdd(vargs);
             }
+            if (wargc >= 2 && std::wstring_view(wargv[1]) == L"--sync-firewall") {
+                LocalFree(wargv);
+                return tv::ensureFirewallRules() ? 0 : 1;
+            }
             LocalFree(wargv);
         }
     }
@@ -200,6 +214,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (arg == L"--start-service") return tv::startService();
     if (arg == L"--request-start-service") return tv::requestStartService();
     if (arg == L"--host") {
+        tv::allowHighTimerResolution();
         HANDLE single = CreateMutexW(nullptr, FALSE, L"Global\\TailRemote.Host");
         if (!single) return 1;
         if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(single); return 0; }
@@ -241,7 +256,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         if (hostSingle) CloseHandle(hostSingle);
         return 0;
     }
-    // This portable fork starts at login only after explicit user opt-in.
 
     taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};

@@ -442,39 +442,10 @@ void openVddDialog() {
                                         GetModuleHandleW(nullptr), nullptr);
 }
 
-void triggerVirtualDisplayAction() {
-    if (dialogs.vddBusy || !model.reachable)
-        return;
-    if (model.hasVirtualDisplay) {
-        dialogs.vddBusy = true;
-        HWND owner = mainWindow;
-        std::string vid = model.virtualDisplayId;
-        std::thread([owner, vid] {
-            auto err = removeVirtualDisplay(vid);
-            auto *ptr = err ? new std::wstring(*err) : nullptr;
-            if (!PostMessageW(owner, vddActionDone, 0, (LPARAM)ptr))
-                delete ptr;
-        }).detach();
-        return;
-    }
-    if (!model.vddDriverInstalled) {
-        openVddDialog();
-        return;
-    }
-    dialogs.vddBusy = true;
-    HWND owner = mainWindow;
-    std::thread([owner] {
-        auto err = createVirtualDisplay(1920, 1080, false);
-        auto *ptr = err ? new std::wstring(*err) : nullptr;
-        if (!PostMessageW(owner, vddActionDone, 1, (LPARAM)ptr))
-            delete ptr;
-    }).detach();
-}
-
 // --- Software Update ---
 
 void startUpdateCheck(bool manual) {
-    if (!manual || dialogs.updateCheckBusy || dialogs.updateApplyBusy) return;
+    if (!manual || dialogs.updateCheckBusy || dialogs.updateApplyBusy || dialogs.updatePromptOpen) return;
     dialogs.updateCheckBusy = true;
     render();
     std::thread([owner = mainWindow] {
@@ -484,17 +455,48 @@ void startUpdateCheck(bool manual) {
     }).detach();
 }
 
-void startUpdateInstall() {
-    if (dialogs.updateApplyBusy || dialogs.updateCheckBusy) return;
-    if (!dialogs.activeUpdateInfo) return startUpdateCheck(true);
+void promptAvailableUpdate() {
+    if (dialogs.updatePromptOpen || dialogs.updateApplyBusy || dialogs.updateCheckBusy ||
+        !dialogs.activeUpdateInfo || (model.updateState != "available" && model.updateState != "error"))
+        return;
+
     const auto info = *dialogs.activeUpdateInfo;
-    const auto text = L"Download TailRemote " + tv::i18n::toWide(info.version) +
-        L" from github.com/yarik1390/tailremote?\n\n" +
-        (info.isSetup ? L"Windows service installer" : L"Portable ZIP") +
-        L" (unsigned). TailRemote will check the SHA-256 digest and open the download folder. "
-        L"Your current session will stay connected until you install the update.";
-    if (MessageBoxW(mainWindow, text.c_str(), L"TailRemote Adaptive update",
-                    MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2) != IDYES) return;
+    const auto instruction = T(tv::i18n::Key::UpdateAvailableTitle) + L" (v" +
+                             tv::i18n::toWide(info.version) + L")";
+    const auto content = std::wstring(info.isSetup ? L"Windows service installer" : L"Portable ZIP") +
+        L" (unsigned) from github.com/yarik1390/tailremote.\n\n"
+        L"TailRemote will verify the SHA-256 digest and open the download folder. "
+        L"You install the update yourself. Your current session will stay connected.";
+    const auto notes = tv::i18n::toWide(info.notes);
+    const auto later = T(tv::i18n::Key::UpdateLaterBtn);
+    constexpr int kDownload = 1001, kLater = 1002;
+    TASKDIALOG_BUTTON buttons[] = {{kDownload, L"Download"}, {kLater, later.c_str()}};
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = mainWindow;
+    cfg.hInstance = GetModuleHandleW(nullptr);
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    cfg.pszWindowTitle = L"TailRemote Adaptive update";
+    cfg.pszMainIcon = MAKEINTRESOURCEW(101);
+    cfg.pszMainInstruction = instruction.c_str();
+    cfg.pszContent = content.c_str();
+    if (!notes.empty()) {
+        cfg.pszExpandedInformation = notes.c_str();
+        cfg.pszCollapsedControlText = L"Show release notes";
+        cfg.pszExpandedControlText = L"Hide release notes";
+    }
+    cfg.cButtons = ARRAYSIZE(buttons);
+    cfg.pButtons = buttons;
+    cfg.nDefaultButton = kLater;
+
+    dialogs.updatePromptOpen = true;
+    int pressed = 0;
+    const HRESULT hr = TaskDialogIndirect(&cfg, &pressed, nullptr, nullptr);
+    dialogs.updatePromptOpen = false;
+    if (FAILED(hr) || pressed != kDownload || !mainWindow || !IsWindow(mainWindow) ||
+        !dialogs.activeUpdateInfo || dialogs.activeUpdateInfo->version != info.version)
+        return;
+
     dialogs.updateApplyBusy = true;
     model.updateState = "downloading";
     model.updateProgress = 0.0;

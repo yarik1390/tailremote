@@ -1,29 +1,11 @@
 import { api } from './api.js';
-import { getLanguage, t } from './i18n.js';
+import { copyTextToClipboard } from './clipboard-data.js';
+import { getLanguage, localizeError, t } from './i18n.js';
 import { formatBitrate, formatNetworkPath } from './panels.js';
 
 export const $ = (id) => document.getElementById(id);
 
 const redactToken = (s) => String(s ?? '').replace(/\btoken=[^\s&'"`,;)\]]+/gi, 'token=<redacted>');
-
-async function copyTextToClipboard(text) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {}
-  }
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.setAttribute('readonly', '');
-  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch {}
-  ta.remove();
-  return ok;
-}
 
 const TOUCH_CURSORS = {
   default: {
@@ -146,20 +128,59 @@ export function resolveSlowConnectActions({
   };
 }
 
-export let hostUpdating = false;
-export let completedUpdateVersion = null;
-export let receiveHostUpdate;
-export let refreshHud;
-export let resetWeakNetworkDetector;
-export let showConnection;
-export let clearSlowConnect;
-export let startSlowConnectDiag;
-export let showAuth;
-export let setTouchCursorShape;
-export let resetRemoteCursor;
+const CAPTURE_CAUSE_CONTEXTS = new Set([
+  'Web Viewer reconnect',
+  'WebRTC video stream',
+  'WebRTC session',
+  'WebRTC signaling',
+]);
 
-export function clearCompletedUpdateVersion() {
-  completedUpdateVersion = null;
+export function shouldProbeHostCaptureCause(aiDiag) {
+  // A denied offer cannot be diagnosed by polling the same protected API.
+  if (aiDiag?.httpStatus === 401 || aiDiag?.httpStatus === 403) return false;
+  return Boolean(aiDiag && CAPTURE_CAUSE_CONTEXTS.has(aiDiag.context));
+}
+
+export function resolveHostCaptureCause(status) {
+  if (status?.lastSessionErrorCode === 'session-locked') {
+    return {
+      code: 'session-locked',
+      message: t('conn.sessionLocked'),
+      rawError: typeof status.lastSessionError === 'string' ? status.lastSessionError : '',
+    };
+  }
+  return null;
+}
+
+let activeTouchCursorShape = 'default';
+
+export function setTouchCursorShape(shape) {
+  const touchCursor = $('touchCursor');
+  if (!touchCursor) return;
+  if (shape === 'none') {
+    activeTouchCursorShape = 'none';
+    touchCursor.style.display = 'none';
+    return;
+  }
+  touchCursor.style.display = '';
+  const key = TOUCH_CURSORS[shape] ? shape : 'default';
+  if (key === activeTouchCursorShape) return;
+  activeTouchCursorShape = key;
+  const spec = TOUCH_CURSORS[key];
+  const svg = touchCursor.querySelector('svg');
+  if (!svg) return;
+  touchCursor.style.setProperty('--cx', spec.cx + 'px');
+  touchCursor.style.setProperty('--cy', spec.cy + 'px');
+  svg.innerHTML = spec.svg;
+}
+
+export function resetRemoteCursor() {
+  const stage = $('stage');
+  if (stage) {
+    stage.classList.remove('cursor-embedded');
+    stage.style.cursor = '';
+  }
+  setTouchCursorShape('default');
 }
 
 export function initOverlay({
@@ -167,18 +188,20 @@ export function initOverlay({
   getPrefs,
   getPanels,
   getTransfer,
-  getCurrent,
-  getConnStates,
-  getRtcStats,
-  refreshRtcStats,
-  recordRtcStats,
-  readInboundVideoDiag,
-  clearConnectOverlay,
+  session,
+  getCurrent = () => session?.current,
+  getConnStates = () => session?.getConnStates?.() || { ice: 'none', conn: 'none' },
+  getRtcStats = () => session?.getRtcStats?.() ?? null,
+  refreshRtcStats = () => session?.snapshotRtcStats?.(),
+  recordRtcStats = (stats, pc) => session?.recordRtcStats?.(stats, pc),
+  readInboundVideoDiag = (pc) => session?.readInboundVideoDiag?.(pc),
+  clearConnectOverlay = () => session?.clearConnectOverlay?.(),
   reveal,
   load,
-}) {
-  const stage = $('stage');
-  const touchCursor = $('touchCursor');
+} = {}) {
+  let hostUpdating = false;
+  let completedUpdateVersion = sessionStorage.getItem('tailremote-updated-version');
+  sessionStorage.removeItem('tailremote-updated-version');
   let updatePollTimer;
   let updatePollGeneration = 0;
   let hudTimer, hudGeneration = 0;
@@ -188,18 +211,62 @@ export function initOverlay({
   let hudPath = '';
   let hudPathSession = null;
   let hudPathFetchedAt = 0;
+  const statsListeners = new Set();
+  let latestStats = null;
   const weakNet = createWeakNetworkDetector();
   let weakNetSession = null;
   let lastAIDiag = null;
   let aiCopyResetTimer = null;
   let slowConnectTimer;
   let slowConnectPoll;
-  let activeTouchCursorShape = 'default';
+  let connectionShowSeq = 0;
+  let hostCauseProbeInFlight = null;
+  let hostCauseProbeAt = 0;
+  let hostCauseCached = null;
+  activeTouchCursorShape = 'default';
 
-  completedUpdateVersion = sessionStorage.getItem('tailremote-updated-version');
-  sessionStorage.removeItem('tailremote-updated-version');
+  const probeHostCaptureCause = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - hostCauseProbeAt < 1500) return hostCauseCached;
+    if (hostCauseProbeInFlight) return hostCauseProbeInFlight;
+    hostCauseProbeInFlight = (async () => {
+      try {
+        const status = await api('/api/status');
+        hostCauseCached = resolveHostCaptureCause(status);
+        hostCauseProbeAt = Date.now();
+        return hostCauseCached;
+      } catch {
+        return null;
+      } finally {
+        hostCauseProbeInFlight = null;
+      }
+    })();
+    return hostCauseProbeInFlight;
+  };
 
-  receiveHostUpdate = (update) => {
+  const clearCompletedUpdateVersion = () => {
+    completedUpdateVersion = null;
+  };
+
+  const subscribeRtcStats = (listener) => {
+    statsListeners.add(listener);
+    return () => statsListeners.delete(listener);
+  };
+
+  const getLatestRtcStats = (targetSession, withMedia = false) =>
+    latestStats && latestStats.session === targetSession && performance.now() - latestStats.at < 2000
+      ? (withMedia ? latestStats : latestStats.report)
+      : null;
+
+  const notifyStats = (targetSession, report, error, media) => {
+    for (const listener of statsListeners) {
+      try {
+        listener(targetSession, report, error, media);
+      } catch {}
+    }
+  };
+
+  const receiveHostUpdate = (update) => {
     const panels = getPanels();
     panels.refreshUpdate(update);
     if (hostUpdating && ['error', 'available', 'idle'].includes(update?.state)) {
@@ -213,11 +280,11 @@ export function initOverlay({
         $('connection').hidden = true;
         $('connectionSub').hidden = true;
         session.armFirstFrameWatchdog?.();
-      } else showConnection(t('update.failed'), true, {
+      } else showConnection(update.error ? localizeError(update.error) : t('update.failed'), true, {
         context: 'Host update',
         error: update.error || 'Update failed',
       });
-      if (update.state === 'error') getTransfer().showToast(update.error || t('update.failed'), 5000);
+      if (update.state === 'error') getTransfer().showToast(update.error ? localizeError(update.error) : t('update.failed'), 5000);
       return;
     }
     if (update?.state !== 'installing' || hostUpdating) return;
@@ -281,14 +348,15 @@ export function initOverlay({
     }
   }
 
-  resetWeakNetworkDetector = () => {
+  const resetWeakNetworkDetector = () => {
     weakNet.reset();
     weakNetSession = getCurrent() || null;
   };
 
-  refreshHud = () => {
+  const refreshHud = () => {
     clearInterval(hudTimer);
     const generation = ++hudGeneration;
+    latestStats = null;
     hudPrev = null;
     getPanels()?.streamStats?.clearMedia();
     const hud = $('statsHud');
@@ -305,6 +373,7 @@ export function initOverlay({
       const connected = session?.pc.connectionState === 'connected';
       panel?.reset(connected ? session : null);
       if (session !== hudPathSession || !connected) {
+        latestStats = null;
         hudPrev = null;
         if (session !== hudPathSession) latestVideoTime = -Infinity;
         hudPath = '';
@@ -332,6 +401,16 @@ export function initOverlay({
         setRevealNetState('err');
         weakNet.reset();
         weakNetSession = null;
+        if (statsListeners.size > 0) {
+          try {
+            const report = await session.pc.getStats();
+            if (generation !== hudGeneration || session !== getCurrent()) return;
+            recordRtcStats?.(report, session.pc);
+            notifyStats(session, report, null);
+          } catch (err) {
+            if (generation === hudGeneration && session === getCurrent()) notifyStats(session, null, err);
+          }
+        }
         return;
       }
       if (!connected) return;
@@ -339,6 +418,7 @@ export function initOverlay({
       // returns no inbound video, or stops advancing its timestamp.
       const readAt = performance.now();
       if (hudPrev && readAt - hudPrev.readAt > 2500) {
+        latestStats = null;
         hudPrev = null;
         panel?.clearMedia();
         if (showHud) {
@@ -411,7 +491,9 @@ export function initOverlay({
           } catch { /* The data channel can close during recovery. */ }
         }
         hudPrev = { session, now, bytes, recv, lost, dropped, freezeCount, frames, readAt, decodedAt };
-        getPanels()?.streamStats?.readReceiver(videoIn, codec, pair, fps, mbps, stalled);
+        const media = { videoIn, codec, pair, fps, mbps, stalled };
+        latestStats = { session, report, media, at: readAt };
+        notifyStats(session, report, null, media);
         const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
         const barState =
           (rtt !== null && rtt >= 260) || lossPct >= 4
@@ -422,7 +504,7 @@ export function initOverlay({
         setRevealNetState(barState);
         if (hasDelta && session.pc.connectionState === 'connected') {
           const prefs = getPrefs();
-          getPanels()?.sampleQuality(session, { now, pktsDelta, framesDroppedDelta, lossPct, freezes, decoded,
+          getPanels()?.sampleQuality?.(session, { now, pktsDelta, framesDroppedDelta, lossPct, freezes, decoded,
             rtt, jitter: Number.isFinite(videoIn.jitter) ? videoIn.jitter * 1000 : null });
           const transfer = getTransfer?.();
           const canShow = Boolean(prefs && transfer && !transfer.hasActionToast?.());
@@ -468,8 +550,8 @@ export function initOverlay({
               ? 'warn'
               : 'ok';
         $('statsHudDot').className = 'hudDot ' + state;
-      } catch {
-        // Ignore transient stats errors while reconnecting.
+      } catch (err) {
+        if (valid()) notifyStats(session, null, err);
       }
     };
     if (document.visibilityState !== 'visible') return;
@@ -497,6 +579,8 @@ export function initOverlay({
     if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.profile}, cap=${prefs.bitrate ?? 'auto'}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
     if (host?.virtualDisplayDriverDisabled) statusParts.push('vdd=disabled');
+    if (diag.hostErrorCode) statusParts.push(`hostCause=${diag.hostErrorCode}`);
+    if (diag.hostError) statusParts.push(`hostError=${diag.hostError}`);
     if (rtcStats) statusParts.push(rtcStats);
     const status = redactToken(statusParts.join(', '));
     if (isZh) {
@@ -505,8 +589,9 @@ export function initOverlay({
     return `Troubleshoot this issue using https://tailremote.com/SKILL.md:\nPlatform: ${platform}\nVersion: ${version}\nContext: ${ctx}\nError: ${err}\nStatus: ${status}`;
   }
 
-  showConnection = (title, failed = false, aiDiag = null) => {
+  const showConnection = (title, failed = false, aiDiag = null) => {
     if (hostUpdating) return;
+    const seq = ++connectionShowSeq;
     $('connectionSub').hidden = true;
     clearConnectOverlay();
     $('connection').hidden = false;
@@ -529,6 +614,18 @@ export function initOverlay({
       lastAIDiag = aiDiag;
       copyBtn.hidden = false;
       void refreshRtcStats?.();
+      if (shouldProbeHostCaptureCause(aiDiag)) {
+        void probeHostCaptureCause(true).then((cause) => {
+          if (seq !== connectionShowSeq || hostUpdating || $('connection').hidden || !$('connection').classList.contains('failed')) return;
+          if (!cause) return;
+          $('connectionTitle').textContent = cause.message;
+          $('dataSaverButton').hidden = true;
+          $('fallbackH264Button').hidden = true;
+          if (lastAIDiag === aiDiag) {
+            lastAIDiag = { ...aiDiag, hostErrorCode: cause.code, hostError: cause.rawError };
+          }
+        });
+      }
     } else {
       lastAIDiag = null;
       copyBtn.hidden = true;
@@ -537,7 +634,7 @@ export function initOverlay({
     reveal();
   };
 
-  clearSlowConnect = () => {
+  const clearSlowConnect = () => {
     clearTimeout(slowConnectTimer);
     clearInterval(slowConnectPoll);
     slowConnectTimer = null;
@@ -546,23 +643,32 @@ export function initOverlay({
     $('fallbackH264Button').hidden = true;
   };
 
-  startSlowConnectDiag = (session) => {
+  const startSlowConnectDiag = (curSession) => {
     clearSlowConnect();
     const updateDiag = async () => {
-      if (hostUpdating || getCurrent() !== session || $('connection').hidden || $('connection').classList.contains('failed')) {
+      if (hostUpdating || getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) {
         clearSlowConnect();
         return;
       }
-      const ice = session.pc.iceConnectionState || 'new';
-      const diag = await readInboundVideoDiag?.(session.pc);
+      const ice = curSession.pc.iceConnectionState || 'new';
+      const diag = await readInboundVideoDiag?.(curSession.pc);
       const pkts = diag?.packetsReceived || 0;
       const decoded = diag?.framesDecoded || 0;
       const codecMime = diag?.codec || '';
-      if (hostUpdating || getCurrent() !== session || $('connection').hidden || $('connection').classList.contains('failed')) return;
+      if (hostUpdating || getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) return;
       const sub = $('connectionSub');
       if (ice !== 'connected' && ice !== 'completed') {
         sub.textContent = t('conn.diagIce');
       } else if (pkts === 0) {
+        const cause = await probeHostCaptureCause();
+        if (hostUpdating || getCurrent() !== curSession || $('connection').hidden || $('connection').classList.contains('failed')) return;
+        if (cause) {
+          sub.textContent = cause.message;
+          sub.hidden = false;
+          $('dataSaverButton').hidden = true;
+          $('fallbackH264Button').hidden = true;
+          return;
+        }
         sub.textContent = t('conn.diagNoVideo');
       } else {
         sub.textContent = t('conn.diagDecode');
@@ -593,7 +699,7 @@ export function initOverlay({
     }, 4000);
   };
 
-  showAuth = (message = '') => {
+  const showAuth = (message = '') => {
     showConnection(t('conn.authPrompt'), true);
     $('reconnect').hidden = true;
     $('authForm').hidden = false;
@@ -601,25 +707,6 @@ export function initOverlay({
     $('authError').hidden = !message;
     $('authSubmit').disabled = false;
     setTimeout(() => $('authToken').focus(), 0);
-  };
-
-  setTouchCursorShape = (shape) => {
-    if (!touchCursor) return;
-    const key = TOUCH_CURSORS[shape] ? shape : 'default';
-    if (key === activeTouchCursorShape) return;
-    activeTouchCursorShape = key;
-    const spec = TOUCH_CURSORS[key];
-    const svg = touchCursor.querySelector('svg');
-    if (!svg) return;
-    touchCursor.style.setProperty('--cx', spec.cx + 'px');
-    touchCursor.style.setProperty('--cy', spec.cy + 'px');
-    svg.innerHTML = spec.svg;
-  };
-
-  resetRemoteCursor = () => {
-    stage.classList.remove('cursor-embedded');
-    stage.style.cursor = '';
-    setTouchCursorShape('default');
   };
 
   $('authForm').onsubmit = async (event) => {
@@ -661,6 +748,25 @@ export function initOverlay({
       hudTimer = null;
       return;
     }
-    if (getPrefs()) refreshHud();
+    if (getPrefs?.()) refreshHud();
   });
+
+  return {
+    get hostUpdating() {
+      return hostUpdating;
+    },
+    get completedUpdateVersion() {
+      return completedUpdateVersion;
+    },
+    clearCompletedUpdateVersion,
+    receiveHostUpdate,
+    refreshHud,
+    resetWeakNetworkDetector,
+    showConnection,
+    clearSlowConnect,
+    startSlowConnectDiag,
+    showAuth,
+    subscribeRtcStats,
+    getLatestRtcStats,
+  };
 }

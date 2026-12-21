@@ -2,10 +2,11 @@
 #include "HttpClient.h"
 #include "Json.h"
 #include "WinFs.h"
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <optional>
+#include <string_view>
+#include <utility>
 
 namespace tv::updater {
 namespace {
@@ -58,7 +59,7 @@ CheckResult selectRelease(const std::string& body, const std::string& current, b
     }
     JsonVal selected;
     std::string version;
-    bool malformed = false;
+    bool malformed = false, duplicate = false;
     list.forEachArray([&](JsonVal release) {
         if (!release["draft"].isBool() || !release["tag_name"].isString()) {
             malformed = true;
@@ -68,13 +69,22 @@ CheckResult selectRelease(const std::string& body, const std::string& current, b
         if (release.boolean("draft") || !tag.starts_with("adaptive-")) return;
         auto number = tag.substr(9);
         auto candidate = parse(number, false);
-        if (!candidate || *candidate <= *best) return;
+        if (!candidate || *candidate < *best) return;
+        if (*candidate == *best) {
+            if (!version.empty()) duplicate = true;
+            return;
+        }
+        duplicate = false;
         best = candidate;
         selected = release;
         version = number;
     });
     if (malformed) {
         result.error = "Incomplete GitHub release metadata.";
+        return result;
+    }
+    if (duplicate) {
+        result.error = "Ambiguous GitHub release metadata.";
         return result;
     }
     if (version.empty()) {
@@ -102,7 +112,10 @@ CheckResult selectRelease(const std::string& body, const std::string& current, b
         return result;
     }
     version.replace(version.rfind('.'), 1, "-adaptive.");
-    result.info = {version, filename, url, digest.substr(7), useSetup};
+    auto notes = selected.str("body");
+    // Keep untrusted release text bounded and separate from the download instructions.
+    if (notes.size() > 4096 || notes.find('\0') != std::string::npos) notes.clear();
+    result.info = {version, filename, url, digest.substr(7), useSetup, std::move(notes)};
     result.ok = result.updateAvailable = true;
     return result;
 }

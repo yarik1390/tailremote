@@ -1,11 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inputSender } from '../web/input.js';
-import { trackpadGain } from '../web/input-touch.js';
+import { installInput, inputSender } from '../web/input.js';
 import { installMobileUI } from '../web/mobile-ui.js';
-import { createInputHarness as createStageHarness } from './input-harness.mjs';
 
-test('touch scale anchors only to a visible trackpad cursor without sending input', () => {
+function createStageHarness(options = {}) {
+  const sent = [];
+  function target() {
+    const listeners = new Map();
+    const el = {
+      style: {},
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(type, props = {}) {
+        const event = {
+          type, target: stage, button: 0, clientX: 640, clientY: 360,
+          preventDefault() { this.defaultPrevented = true; },
+          ...props,
+        };
+        for (const fn of listeners.get(type) ?? []) fn(event);
+        return { prevented: Boolean(event.defaultPrevented) };
+      },
+      focus() {
+        const previous = document.activeElement;
+        document.activeElement = el;
+        if (previous !== el) previous?.dispatchEvent('blur');
+      },
+      setAttribute() {},
+    };
+    return el;
+  }
+  const stage = target();
+  stage.children = [];
+  stage.append = (el) => stage.children.push(el);
+  stage.contains = (el) => el === stage || stage.children.includes(el);
+  globalThis.window = target();
+  globalThis.document = {
+    ...target(), activeElement: stage, createElement: target, getElementById: () => null,
+  };
+  const rect = { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+  const input = installInput({
+    stage,
+    zoom: { frame: rect, viewport: rect, scale: 1, isZoomed: false },
+    touchViewer: false,
+    softKeyboard: target(),
+    send: (msg) => sent.push(msg),
+    mode: () => 'direct',
+    ...options,
+  });
+  const dispatchWindow = window.dispatchEvent;
+  return {
+    input, sent, stage, dispatchWindow,
+    dispatchStage: stage.dispatchEvent,
+    dispatchKey: stage.dispatchEvent,
+    dispatchPaste: () => dispatchWindow('paste', {
+      clipboardData: { files: [], items: [], getData: () => '' },
+    }),
+  };
+}
+
+test('touch scale anchors only to a visible mouse cursor without sending input', () => {
   let drawn = true;
   const touchCursor = {
     hidden: true, style: {}, classList: { remove() {} },
@@ -16,7 +71,7 @@ test('touch scale anchors only to a visible trackpad cursor without sending inpu
     viewport: { left: 20, top: 10, right: 420, bottom: 310, width: 400, height: 300 },
     scale: 2,
   };
-  let mode = 'trackpad';
+  let mode = 'mouse';
   const { sent, input, dispatchWindow } = createStageHarness({
     zoom, touchViewer: true, touchCursor, mode: () => mode,
   });
@@ -35,11 +90,37 @@ test('touch scale anchors only to a visible trackpad cursor without sending inpu
   mode = 'direct';
   input.syncCursor();
   assert.equal(input.getZoomAnchor(), undefined);
-  mode = 'trackpad';
+  mode = 'mouse';
   input.syncCursor();
   dispatchWindow('pointermove', { pointerType: 'mouse' });
   assert.equal(input.getZoomAnchor(), undefined);
   assert.deepEqual(sent, []);
+});
+
+test('a pending direct tap sends binary move, down and up at the zoomed location', () => {
+  const frames = [];
+  const { dispatchStage, input } = createStageHarness({
+    zoom: {
+      frame: { left: -100, top: -50, width: 801, height: 501 },
+      viewport: { left: 0, top: 0, width: 400, height: 300 },
+      scale: 2,
+    },
+    touchViewer: true,
+    send: inputSender({
+      readyState: 'open', bufferedAmount: 0,
+      send: (data) => frames.push(new DataView(data.slice(0))),
+    }),
+  });
+  dispatchStage('touchstart', { targetTouches: [{ clientX: 100, clientY: 200 }] });
+  dispatchStage('touchend', { targetTouches: [] });
+  assert.equal(frames.length, 0);
+  input.flushPendingTap();
+  assert.deepEqual(frames.map((frame) => frame.getUint8(0)), [0x01, 0x02, 0x03]);
+  for (const [i, frame] of frames.entries()) {
+    const offset = i === 0 ? 2 : 3;
+    assert.equal(frame.getUint16(offset, true), Math.round(0.25 * 65535));
+    assert.equal(frame.getUint16(offset + 2, true), Math.round(0.5 * 65535));
+  }
 });
 
 test('hardwareKey forwards Chromium dead keys (keyCode 229, key === "Dead")', () => {
@@ -177,33 +258,11 @@ test('softKeyboard composition defers text until compositionend and cancels clea
   assert.equal(softKeyboard.value, '\u200b');
 });
 
-test('trackpadGain scales smoothly by frame width while preserving micro-move precision', () => {
-  // Portrait phone (<= 450px): always 1.0 regardless of swipe speed
-  assert.equal(trackpadGain(390, 0), 1);
-  assert.equal(trackpadGain(390, 2), 1);
-  assert.equal(trackpadGain(390, 15), 1);
-  assert.equal(trackpadGain(450, 20), 1);
-
-  // Large screen / zoomed (1100px): micro-move stays 1.0, fast swipe reaches 1.45
-  assert.equal(trackpadGain(1100, 2), 1);
-  assert.equal(trackpadGain(1100, 3), 1);
-  assert.equal(trackpadGain(1100, 15), 1.45);
-  assert.equal(trackpadGain(1600, 20), 1.45);
-
-  // Mid-size screen (775px): fast swipe hits midpoint 1.225
-  assert.equal(trackpadGain(775, 15), 1.225);
-
-  // Zero delta and non-finite inputs: 1.0 and never NaN
-  assert.equal(trackpadGain(1100, 0), 1);
-  assert.equal(trackpadGain(NaN, 0), 1);
-  assert.equal(trackpadGain(390, NaN), 1);
-});
-
-test('dragTrackpad moves cursor and emits pointer move with held button state', () => {
+test('dragMouse moves cursor and emits pointer move with held button state', () => {
   const { sent, input } = createStageHarness();
 
   input.mouseButtonDown(0);
-  input.dragTrackpad(10, 5);
+  input.dragMouse(10, 5);
   input.mouseButtonUp(0);
 
   assert.deepEqual(
@@ -286,7 +345,7 @@ test('mouse dock button hold-and-slide enforces 3px deadzone and drags smoothly'
     input: {
       mouseButtonDown: (code) => calls.push(['down', code]),
       mouseButtonUp: (code) => calls.push(['up', code]),
-      dragTrackpad: (dx, dy) => calls.push(['drag', dx, dy]),
+      dragMouse: (dx, dy) => calls.push(['drag', dx, dy]),
       showCursor() {},
       syncCursor() {},
       isSoftKeyboardOpen: () => false,
@@ -294,12 +353,12 @@ test('mouse dock button hold-and-slide enforces 3px deadzone and drags smoothly'
       closeSoftKeyboard() {},
     },
     getHost: () => null,
-    getPrefs: () => ({ touch: 'trackpad' }),
+    getPrefs: () => ({ touch: 'mouse' }),
     save() {},
     closePanel() {},
   });
 
-  // Normal click with <3px jitter never calls dragTrackpad or drifts mouseDock
+  // Normal click with <3px jitter never calls dragMouse or drifts mouseDock
   leftBtn.dispatch('pointerdown', { pointerId: 1, clientX: 100, clientY: 200 });
   leftBtn.dispatch('pointermove', { pointerId: 1, clientX: 102, clientY: 201 }); // hypot ~2.24 < 3
   leftBtn.dispatch('pointerup', { pointerId: 1, clientX: 102, clientY: 201 });
@@ -578,6 +637,29 @@ test('Windows SAS hotkey Ctrl+Alt+End / Ctrl+Alt+Delete releases modifiers and s
   sent.length = 0;
   dispatchKey('keydown', { code: 'End', ctrlKey: true, altKey: true, metaKey: true });
   assert.equal(sent.some((e) => e.type === 'sas'), false);
+});
+
+test('Windows SAS follows binary modifier releases on the reliable channel', () => {
+  const frames = [];
+  const channel = {
+    readyState: 'open', bufferedAmount: 0,
+    send: (data) => frames.push(typeof data === 'string' ? data : new Uint8Array(data).slice()),
+  };
+  const { dispatchKey, input } = createStageHarness({
+    getHost: () => ({ platform: 'windows' }),
+    send: inputSender(channel),
+  });
+  dispatchKey('keydown', { code: 'ControlLeft', ctrlKey: true });
+  dispatchKey('keydown', { code: 'AltLeft', ctrlKey: true, altKey: true });
+  dispatchKey('keydown', { code: 'End', ctrlKey: true, altKey: true });
+  assert.deepEqual(frames.map((frame) => typeof frame === 'string' ? frame : [
+    frame[0], new TextDecoder().decode(frame.subarray(4)),
+  ]), [
+    [0x05, 'ControlLeft'], [0x05, 'AltLeft'], [0x06, 'ControlLeft'], [0x06, 'AltLeft'], 'sas',
+  ]);
+  channel.readyState = 'closed';
+  assert.equal(input.sendSas(), false);
+  assert.equal(frames.length, 5);
 });
 
 test('Non-Windows host passes Ctrl+Alt+End and Ctrl+Alt+Delete through as normal keys', () => {

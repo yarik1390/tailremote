@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace tv {
 struct Rtc {
@@ -35,16 +36,19 @@ struct SessionDiag {
     std::string capture;
     std::string colorConvert;
     std::string error;
+    std::string errorCode;
     int width = 0;
     int height = 0;
     int fps = 0;
     int framesEncoded = 0;
+    bool hdr = false;
     uint64_t connectedAtMs = 0;
 };
 
 class Session {
 public:
-    Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
+    Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
+            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr);
     ~Session();
     bool valid() const { return transport_ != nullptr; }
 
@@ -63,14 +67,18 @@ public:
     bool answer(const std::string& offer, const std::string& ip, bool audio,
                 std::string& sdpOut, std::string& errOut,
                 const std::string& codec = "", const std::string& preferredCodec = "",
-                bool direct = false, int hevcLevel = 0, int maxWidth = 0, int maxHeight = 0);
+                bool direct = false, int hevcLevel = 0, int maxWidth = 0, int maxHeight = 0,
+                bool hdr = false);
     std::shared_ptr<StreamStats> stats = std::make_shared<StreamStats>();
     SessionDiag diagnostics() const;
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
+    void sendBinary(const uint8_t* data, size_t len);
+    void sendBinary(const std::vector<uint8_t>& data);
 
 private:
+    friend struct SessionBitrateTestAccess;
     static void onConnectedCb(void* ud);
     static void onDisconnectedCb(void* ud);
     static void onRequestKeyframeCb(void* ud);
@@ -78,11 +86,12 @@ private:
     static void onDataChannelOpenCb(void* ud, const char* label);
     static void onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len);
 
+    void closeSession();
     void configureStream(int fps, int maxBitrate);
     bool switchDisplayLocked(Display display, std::optional<int> fps, std::optional<int> maxBitrate,
                              std::optional<bool> showCursor,
                              const std::optional<std::string>& expectedDisplayId);
-    void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy);
+    void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
 
     Rtc& rtc_;
@@ -94,10 +103,7 @@ private:
     std::unique_ptr<VideoPipeline> video_;
     Loopback loopback_;
 
-    int fps_, startBitrate_;
-    // Read the cap under negotiation_ or videoMutex_. Live changes hold both.
-    int maxBitrate_;
-    int lastTargetBitrate_; // Protected by videoMutex_.
+    int fps_, maxBitrate_, startBitrate_;
     std::atomic_bool offered_{false};
     bool rateConfigured_ = false;
     std::string remoteIceUfrag_;
@@ -111,6 +117,10 @@ private:
     std::atomic<uint64_t> lastSasReqMs_{0};
     std::atomic<uint64_t> peerEventCount_{0};
     bool timerPeriodActive_ = false;
+    // Protected by videoMutex_ so feedback and live cap changes are serialized.
+    int maxBitrateLimit_ = 25000000;
+    int lastTargetBitrate_ = 4000000;
+    bool hasTransportTarget_ = false;
     mutable std::mutex negotiation_;
     QualityRevisionOrder qualityRevisions_;
     std::mutex videoMutex_;

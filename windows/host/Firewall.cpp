@@ -1,10 +1,15 @@
 #include "Firewall.h"
+#include "DirectNetwork.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <netfw.h>
+#include <shellapi.h>
 #include <wrl/client.h>
+#include <cwchar>
 #include <string>
+#include <vector>
 
 namespace tv {
 namespace {
@@ -14,6 +19,9 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t kLegacyRuleName[] = L"TailRemote";
 constexpr wchar_t kUdpRuleName[] = L"TailRemote (UDP)";
 constexpr wchar_t kTcpRuleName[] = L"TailRemote (TCP)";
+constexpr long kAllProfiles =
+    NET_FW_PROFILE2_DOMAIN | NET_FW_PROFILE2_PRIVATE | NET_FW_PROFILE2_PUBLIC;
+
 struct ComScope {
     bool uninit = false;
     bool ok = false;
@@ -90,11 +98,31 @@ void removeRulesByName(INetFwRules* rules, const wchar_t* name) {
 
 } // namespace
 
-bool ensureFirewallRules(const std::wstring&) {
-    // The portable fork never grants network access or changes existing rules.
-    return false;
+bool isOwnedFirewallRuleName(std::wstring_view name) {
+    if (name.empty()) return false;
+    const std::wstring s(name);
+    return _wcsicmp(s.c_str(), kLegacyRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kUdpRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kTcpRuleName) == 0;
 }
 
+std::wstring formatDirectTcpLocalPorts(uint16_t port) {
+    if (!isValidDirectPort(port)) return {};
+    return std::to_wstring(port);
+}
+
+bool firewallLocalPortsMatch(std::wstring_view actual, std::wstring_view expected) {
+    const std::wstring act(actual);
+    const std::wstring exp(expected);
+    if (exp.empty() || exp == L"*") {
+        return act.empty() || _wcsicmp(act.c_str(), L"*") == 0;
+    }
+    return _wcsicmp(act.c_str(), exp.c_str()) == 0;
+}
+
+// Adaptive leaves firewall rules to the administrator.
+bool ensureFirewallRules(const std::wstring&, std::optional<uint16_t>) { return false; }
+bool requestElevatedFirewallSync() { return false; }
 bool removeFirewallRules() {
     if (!isProcessElevated()) return false;
     ComScope com;
